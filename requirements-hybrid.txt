@@ -1,0 +1,18 @@
+# aoi.mode: hybrid (YOLOE). Python 3.12, a venv of its own: .venv-hybrid. Steps: README, "Chế độ hybrid".
+#   pip install -r requirements-hybrid.txt --extra-index-url https://download.pytorch.org/whl/cu132
+#   pip install --no-deps ultralytics==8.4.236 https://github.com/ultralytics/CLIP/archive/7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40.zip
+# The second line needs --no-deps: ultralytics would add opencv-python, which breaks opencv-contrib-python (cv2.aruco).
+# Everything else it needs is listed here. numpy must stay in the same command as the rest, or pip upgrades it to 2.x.
+-r requirements.txt
+torch==2.15.0
+torchvision==0.29.1
+matplotlib==3.11.2
+pillow==13.0.0
+polars==2.2.0
+psutil==7.2.2
+requests==2.34.2
+ultralytics-thop==2.2.5
+# text encoder, only for `python -m src.hybrid_aoi --prepare`
+ftfy==6.3.1
+regex==2026.12.10
+tqdm==4.70.1

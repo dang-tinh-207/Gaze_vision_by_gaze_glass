@@ -1,0 +1,322 @@
+# =====================================================================
+# config.yaml: toàn bộ tham số của dự án. Code không hard-code số nào.
+#   null  # TODO  = chưa đo / chưa chọn. Script cần giá trị đó sẽ dừng và báo.
+# Đường dẫn tương đối tính từ thư mục gaze_events/.
+# =====================================================================
+
+paths:
+  output_dir: outputs            # test_fps, các phiên run_live (outputs/sessions/...)
+  calib_dir: calib               # file calibration: intrinsics camera cảnh, calibration điểm nhìn
+  test_results_dir: test_results # kết quả thực nghiệm của run_test (mỗi lần chạy một thư mục)
+  markers_dir: markers           # ảnh để in do make_markers.py tạo
+
+runtime:
+  # Python đổi GIL giữa các thread sau mỗi khoảng này (mặc định của Python: 0.005 s).
+  # Khi luồng xử lý ảnh chiếm CPU, thread camera có thể phải chờ tới ngần này
+  # rồi mới lấy được timestamp, nên để nhỏ.
+  gil_switch_interval_s: 0.001
+  opencv_log_level: error        # silent | fatal | error | warning | info | debug
+
+capture:
+  max_consecutive_failures: 30   # read() lỗi liên tiếp quá số này thì dừng camera đó
+  open_timeout_s: 15             # chờ mở camera tối đa
+  duplicate_check_stride: 8      # so frame với frame trước trên lưới 1/8 điểm ảnh để bắt frame lặp; null = tắt
+  print_interval_s: 1.0          # src.capture in fps mỗi khoảng này
+  fps_window_s: 2.0              # fps in ra = trung bình trong cửa sổ trượt này
+  list_backends: [dshow, msmf]   # backend thử khi chạy --list
+  list_max_index: 6              # thử index 0..list_max_index khi chạy --list
+  preview:
+    enabled: true
+    max_fps: 30                  # tốc độ vẽ cửa sổ xem trước (không ảnh hưởng tốc độ đọc camera)
+    scale: 1.0
+
+cameras:
+  pupil:                         # GC0308 IR, chụp cận một mắt
+    index: 0                     # DirectShow; 2026-12-10 đổi 1→0 (Windows đánh lại số sau khi cắm lại USB). Hai camera USB cùng VID/PID
+                                 # (0C45:6366) nên index có thể đổi khi cắm sang cổng khác: kiểm tra lại bằng --list.
+    backend: dshow               # dshow | msmf | any
+    fourcc: MJPG                 # MJPG | YUY2 | ... | null (để driver tự chọn)
+    width: 320                   # GC0308 chỉ có 120 fps ở MJPG 320x240 (640x480 tối đa 30).
+    height: 240                  #   Đo 2026-12-09: 122.6 fps (dshow). Detector tự resize lên pupil_detector.work_*.
+    fps: 120                     # fps YÊU CẦU. fps thật = đo từ timestamp (test_fps.py)
+    buffer_size: 1               # CAP_PROP_BUFFERSIZE; null = không đặt
+    flip: vertical               # none | vertical | horizontal | both. JEO mặc định lật dọc ảnh mắt.
+                                 # Calibration và lúc chạy phải dùng cùng một giá trị.
+    exposure:
+      auto: null                 # true = bật auto-exposure | false = tắt, dùng 'value' | null = để nguyên driver
+      value: null                # TODO nếu auto=false. Đơn vị do driver quy định; DirectShow thường là log2(giây):
+                                 #   -7 ≈ 7.8 ms, -8 ≈ 3.9 ms. Muốn 120 fps thì exposure phải < 8.3 ms.
+      manual_mode_value: 0.25    # giá trị CAP_PROP_AUTO_EXPOSURE mà driver hiểu là "manual"
+      auto_mode_value: 0.75      # và là "auto". Driver khác nhau; xem dòng "driver báo" khi chạy để kiểm tra.
+    extra_props: {}              # thuộc tính OpenCV khác, vd {CAP_PROP_GAIN: 0, CAP_PROP_BRIGHTNESS: 0}
+    show_driver_settings: false  # true: mở hộp thoại cài đặt của driver (chỉ DirectShow)
+    queue_len: 512               # số frame giữ chờ xử lý; đầy thì bỏ frame cũ nhất và đếm 'dropped'
+    probe_modes:                 # các chế độ test_fps.py --probe pupil sẽ thử lần lượt
+      - {fourcc: MJPG, width: 640, height: 480, fps: 120}
+      - {fourcc: MJPG, width: 320, height: 240, fps: 120}
+      - {fourcc: YUY2, width: 640, height: 480, fps: 120}
+      - {fourcc: YUY2, width: 320, height: 240, fps: 120}
+      - {fourcc: MJPG, width: 640, height: 480, fps: 60}
+      - {fourcc: MJPG, width: 640, height: 480, fps: 30}
+
+  scene:                         # OV3660, góc rộng ~110°, nhìn ra khay
+    index: 1                     # 2026-12-10 đổi 2→1 (index 2 giờ là webcam laptop); kiểm tra lại bằng ảnh nếu cắm lại USB
+    backend: msmf                # Đo 2026-12-09: dshow chỉ 15–20 fps mọi độ phân giải (exposure không điều khiển được),
+                                 #   msmf đạt 29.7–30.3 fps kể cả 2048x1536.
+    fourcc: MJPG
+    width: 1280                  # MJPG có: 2048x1536, 1920x1080, 1280x1024, 1280x720, 1024x768, 640x480 (đều 30 fps)
+    height: 720                  #   TODO (Pha 3): chọn theo khả năng detect ArUco ở khoảng cách khay
+    fps: 30
+    buffer_size: 1
+    flip: none
+    exposure:
+      auto: null
+      value: null
+      manual_mode_value: 0.25
+      auto_mode_value: 0.75
+    extra_props: {}
+    show_driver_settings: false
+    queue_len: 8                 # Pha 4 chỉ cần vài frame scene gần nhất
+    probe_modes:                 # có thể thêm 'backend: dshow' vào một dòng để so sánh backend
+      - {fourcc: MJPG, width: 2048, height: 1536, fps: 30}
+      - {fourcc: MJPG, width: 1920, height: 1080, fps: 30}
+      - {fourcc: MJPG, width: 1280, height: 720, fps: 30}
+      - {fourcc: MJPG, width: 640, height: 480, fps: 30}
+      - {fourcc: MJPG, width: 1280, height: 720, fps: 30, backend: dshow}
+
+pupil_detector:
+  # Mọi số dưới đây là hằng số gốc của JEO (Orlosky3DEyeTrackerFrontCamera.py), CHƯA tinh chỉnh cho kính của bạn.
+  work_width: 640                # JEO cắt ảnh mắt về tỉ lệ này rồi resize; toạ độ đồng tử tính trong hệ 640x480
+  work_height: 480
+  darkest_ignore_bounds: 20      # get_darkest_area: bỏ viền
+  darkest_image_skip: 10         #   bước lưới tìm
+  darkest_search_area: 20        #   cạnh ô vuông lấy tổng độ sáng
+  darkest_internal_skip: 5       #   bước lấy mẫu trong ô
+  threshold_offsets: [25, 15, 5] # ngưỡng = độ sáng điểm tối nhất + offset. Thứ tự JEO thử: relaxed, medium, strict;
+                                 # hoà điểm thì giữ cái thử trước.
+  mask_size: 250                 # chỉ giữ ô vuông cạnh này quanh điểm tối nhất
+  dilate_kernel: 5
+  dilate_iterations: 2
+  min_contour_area: 1000         # px², trong hệ work_width x work_height
+  max_aspect_ratio: 3            # contour dài/rộng quá tỉ lệ này thì bỏ
+  angle_spacing_divisor: 25      # optimize_contours_by_angle: khoảng cách điểm = số điểm contour / số này
+  angle_cos_threshold_deg: 60
+  goodness_thick_px: 10          # độ dày ellipse khi đếm pixel biên (điểm goodness)
+  goodness_thin_px: 4            # độ dày ellipse khi tính độ tin cậy (conf)
+  valid_conf_threshold: null     # conf dưới ngưỡng này thì mẫu là invalid (mất đồng tử). null = dùng ngưỡng mà
+                                 #   calib_gaze đã đo và lưu trong calib/gaze_calib.yaml; điền số để ghi đè.
+
+test_fps:
+  duration_min: 10               # chạy bao nhiêu phút (ghi đè được bằng --minutes)
+  cameras: [pupil, scene]
+  window_s: 1.0                  # mỗi dòng fps_windows.csv = một cửa sổ dài chừng này
+  warmup_s: 2.0                  # bỏ qua chừng này giây đầu khi tính tổng kết
+  save_frame_timestamps: true    # ghi frames.csv (mỗi frame một dòng)
+  gap_warn_factor: 2.0           # khoảng giữa 2 frame > hệ số này × trung vị thì đếm là 1 "gap"
+  poll_interval_s: 0.05          # luồng chính gom timestamp mỗi khoảng này (khi không chạy detector)
+  probe_seconds: 5.0             # --probe: đo mỗi chế độ trong chừng này giây (sau warmup_s)
+
+# =====================================================================
+# Pha 2: calibration
+# =====================================================================
+timing:
+  scene_latency_offset_s: 0.0    # TODO (chưa đo): camera cảnh tới chậm hơn camera mắt bao nhiêu giây.
+                                 #   Thời điểm frame scene dùng để ghép = lúc nhận − giá trị này. 0 = không bù.
+
+markers:                         # make_markers.py: tạo ảnh A4 để in (in "Actual size / 100%", không "Fit to page")
+  dpi: 300
+  page_mm: [210, 297]            # khổ giấy A4 dọc
+  tag_print_mm: 50               # cạnh tag khay khi in (phần đen). In xong ĐO LẠI rồi điền aruco.tag_size_mm
+  calib_card_mm: 40              # cạnh tag trên thẻ calibration điểm nhìn
+  checker_square_print_mm: 25    # cạnh ô checkerboard khi in. In xong ĐO LẠI rồi điền checkerboard.square_mm
+  ruler_mm: 100                  # vạch thước in kèm mỗi trang để kiểm tra tỉ lệ in
+
+checkerboard:                    # calib_intrinsics.py
+  inner_corners: [9, 6]          # số góc TRONG (ngang, dọc); bàn cờ có (9+1)x(6+1) ô
+  square_mm: null                # TODO: đo cạnh ô trên bản in (mm)
+
+intrinsics:                      # intrinsics camera cảnh (K, hệ số méo); thay EXT_FX=600 / FOV 60° hard-code của JEO
+  file: scene_intrinsics.yaml    # trong paths.calib_dir
+  model: rational  
+                # pinhole (k1,k2,p1,p2,k3) | rational (thêm k4,k5,k6, hợp ống góc rộng) | fisheye
+  min_views: 15                  # cần ít nhất chừng này ảnh bàn cờ mới cho calibrate
+  auto_capture_interval_s: 1.0   # chế độ tự chụp (phím A): chụp tối đa 1 ảnh mỗi khoảng này
+  auto_capture_min_move_px: 40   #   và chỉ khi bàn cờ đã dịch đi ít nhất chừng này px so với ảnh trước
+  detect_max_width: 960          # tìm bàn cờ trên ảnh thu nhỏ về bề ngang này cho nhanh (rồi tinh chỉnh ở ảnh gốc)
+  undistort_alpha: 0.0           # ảnh khử méo để hiển thị: 0 = cắt hết viền đen, 1 = giữ toàn bộ điểm ảnh
+  undistort_max_iter: 50         # số vòng lặp tối đa khi khử méo một điểm (cv2.undistortPointsIter)
+  undistort_eps: 1.0e-9          #   và sai số dừng
+  nominal_fov_deg: 110           # chỉ cho calib_intrinsics --nominal (TẠM, khi chưa có bàn cờ): góc nhìn danh nghĩa của
+  nominal_fov_axis: diagonal     #   OV3660 (~110°, theo thông số ống kính, chưa đo); trục của góc đó: horizontal | vertical | diagonal
+
+aruco:
+  dictionary: DICT_4X4_50        # tên dictionary trong cv2.aruco
+  tag_size_mm: 30              # TODO: cạnh phần đen của tag khay trên bản in (mm)
+  # tray_tags = TÂM mỗi tag trên mặt khay (mm): ID: [x, y] hoặc [x, y, góc_xoay_độ].
+  #   Thường do `python -m src.calib_tray` đo và ghi vào khối dưới; có thể đo tay rồi sửa.
+  #   Hệ toạ độ khay: X sang phải, Y về phía người ngồi (calib_tray đặt gốc ở góc xa-trái của hình chữ nhật
+  #   bao các tag). Tag dán "đứng thẳng" (mép trên của tag quay về phía xa) thì góc = 0; góc dương = xoay
+  #   theo chiều kim đồng hồ nhìn từ trên xuống. Một ID dán ở nhiều chỗ: liệt kê các vị trí,
+  #   vd 1: [[x1, y1], [x2, y2]]; chưa đo thì ghi [null, null] (= 2 bản) để calib_tray biết số bản.
+# >>> calib_tray: khối này do src/calib_tray.py ghi đè (có thể sửa tay)
+  tray_tags:
+    0: null                      # tag "ĐĨA A" (ID 0): góc trên-phải (xa, phải)
+    1: [null, null]              # tag "ĐĨA B" (ID 1), 2 bản: góc trên-trái và góc dưới-phải
+    2: null                      # tag "ĐĨA C" (ID 2): góc dưới-trái (gần, trái)
+# <<< calib_tray
+  min_tags: 2                    # thấy ít nhất chừng này tag khay thì mới tính homography (dùng cả 4 góc mỗi tag)
+  duplicate_ambiguity_ratio: 3.0 # chỉ dùng khi một ID dán ở nhiều chỗ: cách gán tag↔vị trí tốt nhất phải có sai số
+                                 #   chiếu lại nhỏ hơn cách tốt nhì ít nhất chừng này lần, nếu không thì bỏ frame (unknown)
+  homography_ransac_mm: 5.0      # ngưỡng RANSAC khi tính homography (mm); null = bình phương tối thiểu thường
+  calib_marker_id: 10            # tag trên thẻ calibration điểm nhìn (gaze_calibration.target_mode = marker)
+  detector:                      # thuộc tính của cv2.aruco.DetectorParameters, đặt theo tên
+    cornerRefinementMethod: 1    #   1 = CORNER_REFINE_SUBPIX (góc tag chính xác dưới 1 px)
+
+calib_tray:                      # src/calib_tray.py: đo vị trí các tag khay bằng camera cảnh (cần intrinsics + aruco.tag_size_mm)
+  sample_interval_s: 0.5         # lấy một frame mỗi chừng này giây (camera / video)
+  min_tags_per_frame: 2          # frame phải thấy ít nhất chừng này tag khay mới được dùng
+  min_views_per_tag: 10          # mỗi vị trí tag phải được thấy trong ít nhất chừng này frame
+  max_iterations: 100            # số vòng tinh chỉnh tối đa (ước lượng homography từng frame ↔ vị trí tag)
+  converge_mm: 0.01              # dừng khi không vị trí nào dịch quá chừng này (mm) giữa hai vòng
+  preview_px_per_mm: 2.0         # tỉ lệ ảnh calib/calib_tray.png (sơ đồ tag nhìn từ trên xuống)
+
+eye_model:                       # ước lượng tâm nhãn cầu từ pháp tuyến ellipse đồng tử. Mọi số là hằng số gốc của JEO.
+  ray_conf_threshold: 0.85       # chỉ dùng ellipse có conf >= ngưỡng này (JEO pupil_confidence_threshold)
+  max_rays: 100                  # số ellipse gần nhất giữ lại
+  intersection_ray_count: 4      # mỗi lần lấy ngẫu nhiên chừng này ellipse để tìm giao điểm
+  min_intersection_angle_deg: 8  # hai ellipse phải lệch góc ít nhất chừng này mới lấy giao điểm
+  max_stored_intersections: 1500
+  intersection_pixel_limit: 30   # các giao điểm của một lần phải gần nhau trong chừng này px mới nhận
+  intersection_angle_threshold_deg: 5
+  center_average_count: 200      # tâm mắt = trung bình chừng này ước lượng gần nhất
+  random_seed: 0                 # JEO chọn ngẫu nhiên; cố định seed để chạy lại ra cùng kết quả
+  allow_fallback: true           # không ước lượng được tâm mắt → dùng trung vị vị trí đồng tử (có cảnh báo)
+
+gaze_model:                      # mô hình 3D trong compute_gaze_vector của JEO (hằng số gốc)
+  fov_y_deg: 45.0
+  far_clip: 100.0
+  camera_z: 3.0
+  inner_radius_divisor: 1.05     # bán kính cầu = 1 / số này
+  sphere_offset_scale: 1.5
+
+gaze_calibration:                # calib_gaze.py: calibration 5 điểm pupil → scene của JEO
+  file: gaze_calib.yaml          # trong paths.calib_dir
+  target_mode: marker            # marker = nhìn vào tâm thẻ calibration (tag calib_marker_id), máy tự tìm thẻ trong ảnh
+                                 # screen = kiểu JEO: chấm đỏ cố định trên ảnh, đưa đầu ngón tay trùng chấm rồi nhìn
+  model: jeo                     # jeo = ma trận 2x2, điểm CENTER khớp tuyệt đối (đúng như JEO)
+                                 # affine = 2x2 + dịch chuyển, fit cả 5 điểm
+  screen_target_margin: 0.15     # mode screen: các chấm cách mép ảnh 15% (như JEO)
+  look_around_s: 10.0            # bước 1: đảo mắt khắp khay trong chừng này giây để ước lượng tâm mắt
+  eyes_closed_s: 3.0             # bước 2: nhắm mắt chừng này giây để đo conf khi KHÔNG có đồng tử
+  sample_delay_s: 0.3            # sau khi bấm SPACE, bỏ qua chừng này giây (mắt còn đang tới đích)
+  sample_window_s: 0.8           #   rồi gom mẫu trong chừng này giây
+  min_samples_per_point: 20      # ít hơn chừng này mẫu hợp lệ thì phải lấy lại điểm đó
+  min_marker_detections: 3       # mode marker: số frame scene thấy thẻ trong lúc lấy mẫu, ít hơn thì lấy lại
+  validation_grid: [3, 3]        # mode screen: lưới điểm kiểm tra (phím V)
+  min_up_norm: 0.001             # các ngưỡng phát hiện calibration suy biến, hằng số gốc của JEO
+  min_singular_value: 0.001
+  max_singular_ratio: 100
+  max_matrix_condition: 100
+  min_depth: 0.0001
+
+display:                         # cửa sổ của các tool tương tác
+  max_width: 1600                # thu nhỏ cửa sổ ghép (mắt + cảnh) về bề ngang tối đa này
+  fps: 20                        # tốc độ vẽ cửa sổ
+
+# =====================================================================
+# Pha 3: điểm nhìn → đĩa
+# =====================================================================
+# >>> setup_dishes: khối này do src/setup_dishes.py ghi đè (có thể sửa tay)
+tray:
+  polygon_mm: null               # TODO: các đỉnh mép khay [[x, y], ...] (mm, hệ toạ độ khay)
+dishes:                          # tên, tâm (mm), bán kính (mm). Đổi số đĩa/tên ở đây rồi chạy setup_dishes.
+  - {name: A, center_mm: null, radius_mm: null}
+  - {name: B, center_mm: null, radius_mm: null}
+  - {name: C, center_mm: null, radius_mm: null}
+# <<< setup_dishes
+
+aoi:
+  mode: hybrid                   # hybrid = YOLOE tìm đĩa + mỗi đĩa một tag (mục 'hybrid'), không cần calib_tray/setup_dishes
+                                 # tray   = cách cũ: tag dán trên khay + vị trí đĩa (aruco.tray_tags, tray, dishes)
+  # dish_margin_mm và interpolate_pose chỉ dùng cho mode tray
+  dish_margin_mm: 0.0            # nới bán kính mỗi đĩa thêm chừng này khi phân loại (bù sai số điểm nhìn)
+  max_scene_dt_s: 0.1            # mẫu pupil cách frame scene gần nhất quá chừng này → aoi = unknown.
+                                 #   ≈ 2 chu kỳ frame scene thật (18.6 fps, đo 2026-12-09)
+  interpolate_pose: true         # true: toạ độ khay = nội suy theo thời gian giữa frame scene ngay trước và ngay sau
+                                 #   mẫu pupil (bù chuyển động đầu giữa 2 frame scene). false: dùng frame gần nhất.
+
+hybrid:                          # src/hybrid_aoi.py, dùng khi aoi.mode: hybrid
+  model: yoloe-26s-seg.pt        # trong thư mục models/. yoloe-26n-seg.pt nhanh hơn ~2 lần nhưng hay sót đĩa TRỐNG
+                                 #   (thử 2026-12-13 trên ảnh thật: conf 0.16-0.48, còn 26s: 0.40-0.93)
+  prompt: plate                  # đổi model hoặc prompt thì chạy lại: python -m src.hybrid_aoi --prepare
+  device: auto                   # auto = GPU nếu có, không thì CPU | cuda:0 | cpu
+  imgsz: 640                     # cạnh ảnh đưa vào mạng. Chưa đủ nhanh thì 512, rồi 416
+  confidence: 0.25
+  half: true                     # FP16, chỉ có tác dụng trên GPU
+  dish_tags:                     # ID tag dán trên đĩa: tên đĩa
+    0: A
+    1: B
+    2: C
+  aruco_detector:                # như aruco.detector, chỉ đè cho hybrid. Hybrid chỉ cần ID và tâm tag nên dùng loại nhanh:
+    adaptiveThreshWinSizeMin: 13 #   bỏ cửa sổ 3 px (thử 2026-12-13 trên ảnh ghép: đọc tag như nhau, nhanh hơn ~30 %)
+    cornerRefinementMethod: 0
+  parallel_aruco: false          # true: ArUco chạy ở luồng riêng cùng lúc với YOLO. Bật khi benchmark chưa đạt 18.6 fps
+  max_tag_distance_ratio: 0.35   # tâm tag cách mép đĩa tối đa chừng này × đường kính đĩa (trên ảnh) thì mới ghép
+  min_tag_margin_ratio: 0.10     # ghép tag sang đĩa khác mà chỉ kém hơn dưới chừng này (cùng đơn vị) → không chắc → unknown
+
+# =====================================================================
+# Pha 5: dwell / transition. Giá trị khởi điểm, CHƯA kiểm chứng trên dữ liệu của bạn: hãy chỉnh sau khi xem kết quả.
+# =====================================================================
+events:
+  T_MIN: 0.08                    # (s) chỉ đổi sang aoi mới khi nhìn liên tục aoi đó ít nhất chừng này
+  T1: 0.20                       # (s) dwell >= T1 → fixation, ngắn hơn → glance
+  T2: 0.15                       # (s) transition_time < T2 → saccade, ngược lại → gaze_shift
+  BLINK_MAX: 0.30                # (s) mất đồng tử ngắn hơn chừng này và cùng aoi trước/sau → không cắt dwell
+  unknown_is_gap: true           # true: mẫu 'unknown' (thiếu tag) được xử lý như mất đồng tử
+  dwell_aois: all                # all = ghi dwell trên mọi aoi (đĩa, tray, none) | dishes = chỉ dwell trên đĩa
+
+# =====================================================================
+# Pha 4, 6, 7: ghi phiên, render, gán nhãn, đánh giá, chạy realtime
+# =====================================================================
+record:
+  pupil_codec: FFV1              # FFV1 = không mất dữ liệu (đã kiểm tra), xử lý lại ra đúng như lúc ghi
+  scene_codec: MJPG
+  scene_quality: 95              # chất lượng MJPG 0..100
+  container: avi
+  skip_scene_duplicates: true    # không ghi frame scene lặp (MSMF gửi lại frame cũ)
+  preview: true                  # cửa sổ xem trước khi ghi
+  preview_fps: 15
+
+test:                            # run_test.py
+  duration_s: 5.0
+  countdown_s: 3
+
+render:                          # overlay.py
+  fps: 30                        # fps video xuất ra
+  speed: 1.0                     # 0.5 = chậm 2 lần
+  fourcc: mp4v
+  scene_width: 960               # thu nhỏ khung scene về bề ngang này (null = giữ nguyên)
+  trail_s: 1.0                   # vệt điểm nhìn dài chừng này giây
+  tray_px_per_mm: 1.5            # bản đồ khay
+  tray_margin_mm: 60             # lề quanh khay trên bản đồ
+  tray_grid_mm: 50               # lưới nền của bản đồ khay
+  panel: true                    # ghép bản đồ khay (toạ độ cố định) cạnh video scene
+
+live:                            # run_live.py
+  display: true                  # mở cửa sổ hiển thị (phím D bật/tắt khi đang chạy)
+  display_fps: 15
+  display_width: 960
+  print_interval_s: 0.5
+  max_lag_s: 0.25                # frame mắt chờ xử lý lâu hơn chừng này thì bỏ qua (máy không kịp 120 fps):
+                                 #   giữ realtime, đổi lại ít mẫu hơn. Xử lý offline (run_test, process) không bỏ frame nào.
+  record_video: false            # true: ghi luôn video 2 camera để overlay/annotate sau
+
+annotate:                        # annotate.py
+  keys: {a: A, b: B, c: C, n: N} # phím → nhãn. Nhãn đĩa phải trùng tên trong dishes.
+  none_label: N                  # nhãn "không nhìn đĩa nào"
+  speed: 0.5                     # tốc độ phát
+  show_gaze: false               # true: vẽ điểm nhìn của chương trình (dễ làm nhãn bị thiên lệch)
+
+evaluate:                        # evaluate.py
+  min_overlap: 0.5               # dwell khớp nếu trùng ít nhất tỉ lệ này thời lượng đoạn gán tay
+  exclude_invalid: false         # true: bỏ mẫu invalid khi tính kappa; false: tính chúng là nhãn none

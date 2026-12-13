@@ -1,0 +1,12 @@
+created: '2026-12-10T22:57:11'
+model: pinhole
+image_size: [1280, 720]
+K:
+- [514.1640688226149, 0.0, 639.5]
+- [0.0, 514.1640688226149, 359.5]
+- [0.0, 0.0, 1.0]
+dist: [0.0, 0.0, 0.0, 0.0, 0.0]
+nominal: true
+nominal_fov_deg: 110.0
+nominal_fov_axis: diagonal
+fov_deg: {horizontal: 102.40077621966616, vertical: 69.921965153905, diagonal: 109.95004453052691}

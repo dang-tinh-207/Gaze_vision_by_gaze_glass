@@ -1,0 +1,6 @@
+# Python 3.12 (numpy 1.26.x has no wheels for 3.13+)
+# numpy<2: JEO is known to break with numpy 2.0.0
+numpy==1.26.4
+# contrib build is needed for cv2.aruco (Pha 3). 4.12+ requires numpy>=2, so stay on 4.11.
+opencv-contrib-python==4.11.0.86
+PyYAML==6.0.4

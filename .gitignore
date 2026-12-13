@@ -1,0 +1,12 @@
+.venv/
+.venv-hybrid/
+__pycache__/
+*.pyc
+models/
+outputs/
+test_results/
+third_party/
+data/
+calib/gaze_calib.yaml
+.vscode/
+.env
