@@ -3,7 +3,7 @@
 Everything happens in raw scene pixels, per frame: no tray homography, no tag size, no dish positions.
     image → YOLOE masks + ArUco tags → one tag per dish → is the gaze pixel inside a dish mask?
 
-    python -m src.hybrid_aoi --prepare                       # once, online: download weights, encode the prompt
+    python -m src.hybrid_aoi --prepare                       # check local weights or prepare pretrained YOLOE
     python -m src.hybrid_aoi --benchmark SOURCE [--seconds 60] [--save out.jpg]
 SOURCE = an image, a folder of images or a video. The benchmark runs the complete scene processing as fast as
 it can (no camera limit) and prints mean / P95 of each step.
@@ -151,21 +151,29 @@ def associate(tags: list, dishes: list, names: dict, max_ratio: float, margin: f
 # ---- YOLOE ----------------------------------------------------------------------------------------
 
 class PlateSegmenter:
-    """YOLOE with one text prompt. Use from one thread at a time."""
+    """YOLOE with a fixed plate class or a cached text prompt. Use from one thread at a time."""
 
     def __init__(self, cfg: dict, prepare=False):
         h = cfg["hybrid"]
         self.imgsz = int(require(h, "imgsz", "hybrid"))
         self.conf = float(require(h, "confidence", "hybrid"))
-        prompt = str(require(h, "prompt", "hybrid"))
-        name = Path(str(require(h, "model", "hybrid")))
-        weights = name if name.is_absolute() else project_path(MODELS_DIR) / name
-        # The encoded prompt is kept next to the weights: the text encoder is needed only once.
-        prompt_file = weights.with_name(f"{weights.stem}_{re.sub(r'[^a-z0-9]+', '-', prompt.lower())}.npz")
-        ready = weights.exists() and prompt_file.exists()
-        if not ready and not prepare:
-            raise ConfigError(f"chưa có {weights.name} hoặc prompt '{prompt}' đã mã hoá trong {weights.parent}. "
-                              "Chạy một lần khi có mạng: python -m src.hybrid_aoi --prepare")
+        mode = h.get("model_mode", "pretrained")  # configs from before fine-tuning used a prompt
+        if mode not in ("finetuned", "pretrained"):
+            raise ConfigError("hybrid.model_mode phải là finetuned hoặc pretrained")
+        key = "finetuned_model" if mode == "finetuned" else "model"
+        weights = project_path(MODELS_DIR) / require(h, key, "hybrid")
+        ready = weights.is_file()
+        if mode == "finetuned":
+            if not ready:
+                raise ConfigError(f"Thiếu {weights}. Chép checkpoint đã fine-tune vào đây "
+                                  "hoặc đổi hybrid.model_mode thành pretrained.")
+        else:
+            prompt = str(require(h, "prompt", "hybrid"))
+            prompt_file = weights.with_name(f"{weights.stem}_{re.sub(r'[^a-z0-9]+', '-', prompt.lower())}.npz")
+            ready = ready and prompt_file.is_file()
+            if not ready and not prepare:
+                raise ConfigError(f"chưa có {weights.name} hoặc prompt '{prompt}' đã mã hoá trong {weights.parent}. "
+                                  "Chạy một lần khi có mạng: python -m src.hybrid_aoi --prepare")
         os.environ.setdefault("YOLO_AUTOINSTALL", "false")     # it would pull opencv-python and numpy 2.x
         if ready:
             os.environ.setdefault("YOLO_OFFLINE", "true")      # no update check, no usage statistics
@@ -182,17 +190,23 @@ class PlateSegmenter:
         if self.cuda and not torch.cuda.is_available():
             raise ConfigError(f"hybrid.device={device} nhưng PyTorch không thấy CUDA (torch {torch.__version__})")
         self.half = bool(h.get("half")) and self.cuda
-        weights.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.chdir(weights.parent):                 # ultralytics downloads into the working folder
+        if not ready:
+            weights.parent.mkdir(parents=True, exist_ok=True)
+        # Only the pretrained download needs Ultralytics to run inside the weights directory.
+        with contextlib.nullcontext() if ready else contextlib.chdir(weights.parent):
             self.model = YOLOE(str(weights))
             self.model.to(self.device)
-            if prompt_file.exists():
+            if mode == "finetuned":
+                if self.model.task != "segment" or self.model.names != {0: "plate"}:
+                    raise ConfigError(f"{weights.name} phải là model segmentation chỉ có lớp 0 'plate'.")
+            elif ready:
                 self.model.load_prompt_embeddings(prompt_file)
             else:
                 self.model.set_classes([prompt])
                 self.model.save_prompt_embeddings(prompt_file)
         gpu = f" ({torch.cuda.get_device_name(0)})" if self.cuda else ""
-        self.info = f"{weights.name} '{prompt}' {self.imgsz}px, {self.device}{gpu}, {'FP16' if self.half else 'FP32'}"
+        label = mode if mode == "finetuned" else f"{mode} '{prompt}'"
+        self.info = f"{weights.name} ({label}) {self.imgsz}px, {self.device}{gpu}, {'FP16' if self.half else 'FP32'}"
 
     def warmup(self, image_size, n=5):
         w, h = image_size
@@ -351,7 +365,7 @@ def draw_scene(img, scene: HybridScene, looked=None, scale=1.0) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Chế độ hybrid: chuẩn bị model / đo tốc độ xử lý camera cảnh")
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--prepare", action="store_true", help="tải weights và mã hoá prompt (một lần, cần mạng)")
+    g.add_argument("--prepare", action="store_true", help="kiểm tra model fine-tune hoặc chuẩn bị weights và prompt pretrained")
     g.add_argument("--benchmark", metavar="SOURCE", help="ảnh, thư mục ảnh hoặc video")
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--save", help="ghi ảnh kết quả của frame đầu tiên")

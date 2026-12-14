@@ -6,23 +6,23 @@ Kính eye-tracking tự chế cho robot đút ăn. Chương trình biết theo t
 - Camera cảnh (scene cam): OV3660, góc rộng ~110°, gắn trên kính, nhìn ra khay.
 - Code tìm đồng tử và mô hình mắt copy từ JEO ([third_party/jeo](third_party/jeo), license MIT) sang [src/jeo_pupil.py](src/jeo_pupil.py) và [src/jeo_gaze.py](src/jeo_gaze.py). Đầu mỗi file có ghi nguồn và license. **Không sửa gì trong `third_party/`.**
 
-## Trạng thái (2026-12-13)
+## Trạng thái (2026-12-14)
 
 - Đã có code cho Pha 1–7 và lệnh thực nghiệm `run_test`.
 - Có hai cách xác định đĩa, chọn bằng `aoi.mode`. `hybrid` (đang bật): YOLOE + mỗi đĩa một tag, xem [Chế độ hybrid](#chế-độ-hybrid-mỗi-đĩa-một-tag-không-cần-đo-khay). `tray`: tag dán trên khay + vị trí đĩa đo trước.
-- Chế độ hybrid mới thử bằng dữ liệu giả lập và ảnh đĩa chụp sẵn. **Chưa chạy với kính thật, chưa đo trên RTX 4050.**
+- Hybrid mặc định dùng YOLOE-26s đã fine-tune ở 640 px. Trên `anh.jpg`, cả bản này và bản gốc đều nhận đủ A, B, C. **Chưa chạy với kính thật, chưa đo trên RTX 4050.**
 - Test tự động chạy toàn bộ chuỗi xử lý trên dữ liệu giả lập, kể cả khi đầu chuyển động. Các lệnh `run_test`, `run_live`, `calib_intrinsics --images` và `calib_tray --images` cũng được chạy thử, với video hoặc ảnh thay cho camera.
 - **Chưa chạy với camera thật kể từ Pha 1.** Chưa ai bấm thử cửa sổ và phím của `calib_intrinsics` và `calib_tray` (chế độ camera), `setup_dishes`, `calib_gaze` và `annotate`. Lần chạy đầu có thể gặp lỗi giao diện.
 - Các ô `null  # TODO` trong config.yaml là số bạn phải đo hoặc chọn. Mục [Thứ tự chạy](#thứ-tự-chạy) ghi rõ bước nào điền ô nào.
 
 ## Lệnh chạy test
 
-Chạy trong PowerShell, cửa sổ nào cũng bắt đầu bằng `cd C:\Gaze_vision\gaze_events`. Cài đặt lần đầu: xem [Chế độ hybrid](#chế-độ-hybrid-mỗi-đĩa-một-tag-không-cần-đo-khay).
+Mở PowerShell trong thư mục có `config.yaml`. Nếu dùng bản ZIP, giải nén cả thư mục `models/`. Lần đầu trên máy mới, xem [Cài đặt trên máy có RTX 4050](#cài-đặt-trên-máy-có-rtx-4050).
 
-**1. Thử đĩa và tag bằng một ảnh chụp** (không cần kính, không cần GPU). Chép ảnh vào thư mục này với tên `anh.jpg`:
+**1. Thử đĩa và tag với ảnh mẫu `anh.jpg`** (không cần kính hay GPU).
 
 ```powershell
-.\.venv-hybrid\Scripts\python.exe -m src.hybrid_aoi --benchmark anh.jpg --seconds 1 --save kiem_tra.jpg
+.\.venv-hybrid\Scripts\python.exe -m src.hybrid_aoi --benchmark anh.jpg --seconds 1 --save kiem_tra_finetuned.jpg
 ```
 
 Đạt khi dòng cuối là `thấy 3 đĩa, định danh được: ABC`.
@@ -38,8 +38,10 @@ Chạy trong PowerShell, cửa sổ nào cũng bắt đầu bằng `cd C:\Gaze_v
 **3. Đo tốc độ** trên máy RTX 4050, 60 giây:
 
 ```powershell
-.\.venv-hybrid\Scripts\python.exe -m src.hybrid_aoi --benchmark anh.jpg --seconds 60
+.\.venv-hybrid\Scripts\python.exe -m src.hybrid_aoi --benchmark anh.jpg --seconds 60 | Tee-Object benchmark_4050.txt
 ```
+
+Kiểm tra dòng đầu có `plate-26s-v1.pt`, `cuda:0`, tên GPU và `FP16`. Mục tiêu cho dòng `total` là trung bình **≤ 53,76 ms/frame**. Ảnh lặp chỉ đo khả năng xử lý cảnh. Khi đeo kính, kiểm tra lại bằng `run_live`.
 
 **4. Test tự động của code** (khoảng 4 phút, không cần camera):
 
@@ -76,10 +78,9 @@ Bật bằng `aoi.mode: hybrid` trong config.yaml (đang bật). YOLOE tìm và 
 
 ### Cài đặt trên máy có RTX 4050
 
-Cần Python 3.12 và driver NVIDIA mới. Dùng môi trường riêng `.venv-hybrid`, không đụng tới `.venv`:
+Cần Python 3.12 và driver NVIDIA mới. Chạy trong thư mục dự án. Nếu đã có môi trường `.venv-hybrid` hoạt động trên máy này, chuyển sang bước kiểm tra GPU.
 
 ```powershell
-cd C:\Gaze_vision\gaze_events
 py -3.12 -m venv .venv-hybrid
 .\.venv-hybrid\Scripts\python.exe -m pip install -r requirements-hybrid.txt --extra-index-url https://download.pytorch.org/whl/cu132
 .\.venv-hybrid\Scripts\python.exe -m pip install --no-deps ultralytics==8.4.236 https://github.com/ultralytics/CLIP/archive/7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40.zip
@@ -94,13 +95,24 @@ Kiểm tra. Dòng in ra phải có `True` hai lần và tên GPU:
 .\.venv-hybrid\Scripts\python.exe -c "import cv2, torch, numpy, src.jeo_pupil; print(numpy.__version__, cv2.__version__, hasattr(cv2, 'aruco'), torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 
-Chuẩn bị model, một lần, cần mạng (tải khoảng 290 MB):
+### Chọn model đĩa
+
+Trong `config.yaml`, chỉ cần đổi `model_mode` ở mục `hybrid` rồi khởi động lại. Giữ nguyên `imgsz`, `confidence` và ảnh đầu vào khi so sánh tốc độ.
+
+| `model_mode` | File trong `models/` | Cách dùng |
+|---|---|---|
+| `finetuned` (mặc định) | `plate-26s-v1.pt` | Đã học lớp `plate`. Dùng trực tiếp, bỏ qua prompt. |
+| `pretrained` | `yoloe-26s-seg.pt` và `yoloe-26s-seg_plate.npz` | YOLOE gốc với prompt `plate`. Cấu hình cũ thiếu `model_mode` cũng dùng chế độ này. |
+
+Bản ZIP có sẵn cả hai model. Git bỏ qua `models/`, nên nếu clone repo, hãy chép thư mục này từ bản ZIP. Nếu chỉ lấy checkpoint từ repo huấn luyện, chép `Plate_Segmentation/runs/ban-giao/best.pt` thành `models/plate-26s-v1.pt`. Không cần mang dataset hay chạy SAM.
+
+Lệnh sau kiểm tra model đang chọn.
 
 ```powershell
 .\.venv-hybrid\Scripts\python.exe -m src.hybrid_aoi --prepare
 ```
 
-Lệnh này tải weights vào `models/`, mã hoá prompt `hybrid.prompt` và lưu cạnh weights. Từ đó trở đi chạy không cần mạng. Có thể chép thư mục `models/` từ máy khác sang thay cho bước này (`mobileclip2_b.ts` chỉ dùng cho `--prepare`, không cần chép). Đổi `hybrid.model` hoặc `hybrid.prompt` thì chạy lại `--prepare`.
+Với `finetuned`, `--prepare` kiểm tra checkpoint cục bộ và báo lỗi nếu thiếu file hoặc sai lớp. Với `pretrained`, chạy `--prepare` khi chưa có model gốc hoặc khi đổi `hybrid.model` hay `hybrid.prompt`. Bước này có thể tải weights và bộ mã hoá văn bản. Sau khi lưu prompt vào `.npz`, cả hai chế độ đều chạy được ngoại tuyến.
 
 Trong phần này, `python` là `.\.venv-hybrid\Scripts\python.exe`.
 
@@ -138,7 +150,7 @@ python -m src.hybrid_aoi --benchmark anh_ban_an.jpg --seconds 1 --save kiem_tra.
 
 Dòng cuối phải là `thấy 3 đĩa, định danh được: ABC`. Mở `kiem_tra.jpg` để xem mask có phủ trọn từng đĩa không.
 
-**Đĩa trắng trơn, trống là trường hợp khó.** Kết quả trên cảnh ghép từ ảnh đĩa thật, 104 khung, đầu chuyển động, hai đĩa đổi chỗ (2026-12-13, model 26s):
+**Đĩa trắng trơn, trống là trường hợp khó.** Kết quả trên cảnh ghép từ ảnh đĩa thật, 104 khung, đầu chuyển động, hai đĩa đổi chỗ (2026-12-13, model 26s gốc):
 
 | Đĩa | `imgsz` | `confidence` | Khung nhận đủ A, B, C | Mẫu mắt đúng nhãn |
 |---|---|---|---|---|
@@ -147,7 +159,7 @@ Dòng cuối phải là `thấy 3 đĩa, định danh được: ABC`. Mở `kiem
 | trắng trơn, trống | 640 | 0.05 | 41/104 | 52 %, có mẫu **sai tên đĩa** |
 | trắng trơn, trống | 960 | 0.10 | 101/104 | 98 % |
 
-**Đĩa giấy trắng có gân vành** (ảnh thật của nhóm, đĩa trống, cấu hình mặc định): nhận đủ A, B, C, độ tin cậy 0.84–0.87 khi ảnh đúng chiều, 0.62–0.73 khi ảnh nằm nghiêng 90°. Không cần đổi `imgsz` hay `confidence`.
+**Đĩa giấy trắng có gân vành** (ảnh thật của nhóm, đĩa trống, model gốc) nhận đủ A, B, C, độ tin cậy 0.84–0.87 khi ảnh đúng chiều, 0.62–0.73 khi ảnh nằm nghiêng 90°. Không cần đổi `imgsz` hay `confidence`.
 
 Nếu ảnh của bạn sót đĩa: đặt `hybrid.imgsz: 960` và `hybrid.confidence: 0.10`, hoặc dùng đĩa có vành màu hay hoa văn. Đừng hạ `confidence` xuống 0.05 khi `imgsz` vẫn là 640. `imgsz: 960` nặng hơn khoảng 2 lần, phải đo lại tốc độ.
 
@@ -191,13 +203,13 @@ Nếu chưa đạt 18,6 fps, thử lần lượt và đo lại sau mỗi bước
 1. Dòng `Model:` lúc khởi động phải ghi `cuda:0` và `FP16`. Nếu ghi `cpu` thì PyTorch chưa thấy GPU.
 2. `hybrid.parallel_aruco: true`. ArUco chạy trên CPU nên GPU không làm nó nhanh hơn; nền càng nhiều hoạ tiết càng chậm. Cách này không làm giảm chất lượng.
 3. `hybrid.imgsz: 512`, rồi 416. Kiểm tra lại xem có sót đĩa không.
-4. `hybrid.model: yoloe-26n-seg.pt` (chạy lại `--prepare`). Nhanh hơn khoảng 2 lần nhưng hay sót đĩa trống.
+4. Thử `hybrid.model_mode: pretrained` và `hybrid.model: yoloe-26n-seg.pt` rồi chạy lại `--prepare`. Model này dễ sót đĩa trống.
 
-**Chưa đo trên RTX 4050.** Số duy nhất đã có là trên laptop không GPU (i7-1065G7, 15 ảnh chụp sẵn, 640 px, 2026-12-13):
+**Chưa đo trên RTX 4050.** Bản fine-tune ở 640 px xử lý trung bình 180,21 ms/frame trên CPU khi lặp `anh.jpg` trong 3 giây. Bảng dưới dùng bộ 15 ảnh khác trên laptop không GPU (i7-1065G7, 640 px, 2026-12-13), nên cần đo lại trên cùng đầu vào để so sánh.
 
 | Model | YOLO | ArUco | Cả frame | Năng lực |
 |---|---|---|---|---|
-| `yoloe-26s-seg.pt` (mặc định) | 212 ms | 93 ms | 308 ms | 3,2 fps |
+| `yoloe-26s-seg.pt` (gốc) | 212 ms | 93 ms | 308 ms | 3,2 fps |
 | `yoloe-26n-seg.pt` | 99 ms | 88 ms | 191 ms | 5,2 fps |
 
 Ở tốc độ đó phần lớn mẫu mắt thành `unknown`, vì kết quả cảnh tới trễ hơn `aoi.max_scene_dt_s`. Muốn chạy thử trên máy như vậy thì tăng `aoi.max_scene_dt_s` (khi thoát, `run_live` in giá trị nên đặt) và giữ đầu yên.
@@ -234,7 +246,7 @@ Mọi lệnh bên dưới chạy từ thư mục `gaze_events/` bằng `.\.venv\
 | [config.yaml](config.yaml) | Mọi tham số, dòng nào cũng có chú thích. |
 | [src/](src/) | Code. Mỗi script chạy bằng `python -m src.<tên>`. |
 | [tests/](tests/) | Test tự động. Dữ liệu giả lập nằm ở [tests/synth.py](tests/synth.py). |
-| `models/` | Weights YOLOE và prompt đã mã hoá, do `hybrid_aoi --prepare` tạo. |
+| `models/` | Checkpoint fine-tune, weights YOLOE gốc và prompt đã mã hoá. |
 | `markers/` | Trang A4 để in, do `make_markers` tạo. |
 | `calib/` | Kết quả calibration: `scene_intrinsics.yaml`, `gaze_calib.yaml`, `calib_tray.png`, `setup_dishes.png`, `intrinsics_images/`. |
 | `test_results/<ngày_giờ>/` | Kết quả của mỗi lần chạy `run_test`. |
@@ -860,8 +872,10 @@ Chỉ dùng khi `aoi.mode: hybrid`.
 
 | Khoá | Nghĩa |
 |---|---|
-| `model` | file weights trong `models/`. `yoloe-26s-seg.pt` nhận đĩa trống tốt hơn; `yoloe-26n-seg.pt` nhanh hơn khoảng 2 lần. |
-| `prompt` | từ tiếng Anh mô tả vật cần tìm |
+| `model_mode` | `finetuned` dùng checkpoint đã học lớp đĩa, `pretrained` dùng YOLOE gốc |
+| `finetuned_model` | file checkpoint trong `models/` hoặc đường dẫn tuyệt đối |
+| `model` | weights YOLOE cho chế độ `pretrained` |
+| `prompt` | từ tiếng Anh mô tả vật cần tìm khi dùng `pretrained` |
 | `device` | `auto` = GPU nếu có; `cuda:0`; `cpu` |
 | `imgsz` | cạnh ảnh đưa vào mạng. Nhỏ hơn thì nhanh hơn nhưng dễ sót đĩa. |
 | `confidence` | bỏ phát hiện có độ tin cậy dưới mức này |

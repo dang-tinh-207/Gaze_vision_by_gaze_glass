@@ -246,9 +246,10 @@ aoi:
                                  #   mẫu pupil (bù chuyển động đầu giữa 2 frame scene). false: dùng frame gần nhất.
 
 hybrid:                          # src/hybrid_aoi.py, dùng khi aoi.mode: hybrid
-  model: yoloe-26s-seg.pt        # trong thư mục models/. yoloe-26n-seg.pt nhanh hơn ~2 lần nhưng hay sót đĩa TRỐNG
-                                 #   (thử 2026-12-13 trên ảnh thật: conf 0.16-0.48, còn 26s: 0.40-0.93)
-  prompt: plate                  # đổi model hoặc prompt thì chạy lại: python -m src.hybrid_aoi --prepare
+  model_mode: finetuned          # finetuned | pretrained. Cả hai đọc weights từ models/
+  finetuned_model: plate-26s-v1.pt  # đã học lớp plate, không dùng prompt
+  model: yoloe-26s-seg.pt        # chỉ dùng cho pretrained
+  prompt: plate                  # pretrained: đổi model hoặc prompt thì chạy python -m src.hybrid_aoi --prepare
   device: auto                   # auto = GPU nếu có, không thì CPU | cuda:0 | cpu
   imgsz: 640                     # cạnh ảnh đưa vào mạng. Chưa đủ nhanh thì 512, rồi 416
   confidence: 0.25

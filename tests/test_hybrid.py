@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import shutil
 import tempfile
 import unittest
@@ -26,7 +27,8 @@ from src.capture import Frame
 from src.config import ConfigError, calib_path, project_path
 from src.events import read_events, read_rows
 from src.gaze_pipeline import GazeMapper, load_gaze_calibration
-from src.hybrid_aoi import MODELS_DIR, HybridLocator, HybridScene, associate, draw_scene, drop_duplicates, letterbox, make_dish
+from src.hybrid_aoi import (MODELS_DIR, HybridLocator, HybridScene, PlateSegmenter, associate, draw_scene,
+                            drop_duplicates, letterbox, make_dish)
 from src.make_markers import dish_tags_page
 from src.run_live import LivePipeline
 from src.session import FrameWriter
@@ -333,13 +335,95 @@ class LiveWithMovingDishes(unittest.TestCase):
         self.assertIn("aoi.mode", err.getvalue())
 
 
-@unittest.skipUnless(importlib.util.find_spec("ultralytics") and list(project_path(MODELS_DIR).glob("*.npz")),
-                     "ultralytics or the prepared model is not installed")
+class ModelSelection(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.weights = Path(tmp.name) / "custom.pt"
+        self.weights.touch()
+        self.cfg = {"hybrid": dict(imgsz=640, confidence=0.25, model_mode="finetuned",
+                                   finetuned_model=str(self.weights), device="auto", half=True)}
+        self.torch, self.ultra = mock.Mock(), mock.Mock()
+        self.torch.cuda.is_available.return_value = False
+        self.model = self.ultra.YOLOE.return_value
+        self.model.task, self.model.names = "segment", {0: "plate"}
+        for patch in (mock.patch.dict(os.environ),
+                      mock.patch.dict("sys.modules", torch=self.torch, ultralytics=self.ultra)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_fixed_class_needs_no_prompt_even_during_prepare(self):
+        seg = PlateSegmenter(self.cfg, prepare=True)
+        self.ultra.YOLOE.assert_called_once_with(str(self.weights))
+        self.model.to.assert_called_once_with("cpu")
+        self.assertFalse(seg.half)
+        self.model.load_prompt_embeddings.assert_not_called()
+        self.model.set_classes.assert_not_called()
+        self.model.save_prompt_embeddings.assert_not_called()
+
+    def test_auto_selects_cuda_and_fp16_when_available(self):
+        self.torch.cuda.is_available.return_value = True
+        self.model.predict.return_value = [mock.Mock(masks=None)]
+        seg = PlateSegmenter(self.cfg)
+        seg.segment(np.zeros((64, 64, 3), np.uint8))
+        args = self.model.predict.call_args.kwargs
+        self.assertEqual((args["device"], args["quantize"]), ("cuda:0", 16))
+        self.assertTrue(args["retina_masks"])
+
+    def test_missing_checkpoint_never_downloads_or_falls_back(self):
+        self.weights.unlink()
+        for prepare in (False, True):
+            with self.assertRaisesRegex(ConfigError, "custom.pt"):
+                PlateSegmenter(self.cfg, prepare=prepare)
+        self.ultra.YOLOE.assert_not_called()
+
+    def test_rejects_wrong_task_class_or_mode(self):
+        for task, name in (("detect", "plate"), ("segment", "person")):
+            self.model.task, self.model.names = task, {0: name}
+            with self.assertRaisesRegex(ConfigError, "plate"):
+                PlateSegmenter(self.cfg)
+        self.cfg["hybrid"]["model_mode"] = "typo"
+        with self.assertRaisesRegex(ConfigError, "model_mode"):
+            PlateSegmenter(self.cfg)
+
+    def test_pretrained_and_legacy_configs_use_cached_prompt(self):
+        prompt = self.weights.with_name("custom_plate.npz")
+        prompt.touch()
+        h = self.cfg["hybrid"]
+        h.update(model_mode="pretrained", model=str(self.weights), prompt="plate")
+        PlateSegmenter(self.cfg)
+        del h["model_mode"]
+        PlateSegmenter(self.cfg)
+        self.assertEqual(self.model.load_prompt_embeddings.call_args_list, [mock.call(prompt)] * 2)
+        self.model.set_classes.assert_not_called()
+
+
+@unittest.skipUnless(importlib.util.find_spec("ultralytics"), "ultralytics is not installed")
 class RealModel(unittest.TestCase):
+    @unittest.skipUnless((project_path(MODELS_DIR) / "plate-26s-v1.pt").is_file(), "plate-26s-v1.pt is missing")
+    def test_finetuned_plate_ids_on_sample_photo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = hybrid_config(tmp)
+            cfg["hybrid"].update(model_mode="finetuned", finetuned_model="plate-26s-v1.pt",
+                                 imgsz=640, confidence=0.25, dish_tags=NAMES)
+            frame = letterbox(cv2.imread(str(project_path("anh.jpg"))), (1280, 720))
+            scene = HybridLocator(cfg).locate(frame)
+            self.assertCountEqual([d.name for d in scene.dishes], ["A", "B", "C"])
+            for dish in scene.dishes:
+                self.assertEqual(dish.mask.shape, frame.shape[:2])
+                self.assertEqual(scene.classify(*dish.center), dish.name)
+
     def test_yoloe_runs_and_masks_are_in_raw_pixels(self):
         tmp = Path(tempfile.mkdtemp(prefix="gaze_yoloe_"))
         try:
-            loc = HybridLocator(hybrid_config(tmp))
+            cfg = hybrid_config(tmp)
+            h = cfg["hybrid"]
+            if h.get("model_mode") == "finetuned":
+                if not (project_path(MODELS_DIR) / h["finetuned_model"]).is_file():
+                    self.skipTest("fine-tuned weights are not installed")
+            elif not list(project_path(MODELS_DIR).glob("*.npz")):
+                self.skipTest("pretrained prompt is not prepared")
+            loc = HybridLocator(cfg)
             self.assertEqual(loc.locate(np.zeros((720, 1280, 3), np.uint8)).dishes, [])
             img = np.full((720, 1280, 3), (70, 100, 130), np.uint8)
             for r, v in ((150, 245), (105, 225), (100, 240)):                        # a plate from above
