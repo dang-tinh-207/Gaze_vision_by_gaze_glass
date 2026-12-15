@@ -1,6 +1,7 @@
 """Pha 6: visual check of a processed session.
 
-- gaze_render.mp4: the scene video with the gaze point, a trail, the dish circles and the current
+- Live sessions without tray tracking: gaze_render.mp4 shows the recent 2D path in camera pixels.
+- Tray sessions: the scene video with the gaze point, a trail, the dish circles and the current
   aoi/event; next to it a top-down tray map. The scene camera moves with the head, so the dish
   circles and the trail are re-projected into every frame through that frame's tray homography;
   on the tray map nothing moves except the gaze.
@@ -14,7 +15,9 @@ import argparse
 import bisect
 import math
 import sys
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -112,26 +115,50 @@ class TrayCanvas:
         return self._base.copy()
 
 
-class SessionData:
-    """Everything a renderer needs from a processed session."""
+class GazeSamples:
+    """Gaze pixels and events already computed during a live or offline session."""
 
-    def __init__(self, folder, cfg: dict, use_current_calib=False):
+    def __init__(self, folder, cfg):
         self.folder = Path(folder)
-        self.cfg = cfg
-        self.reader = SessionReader(self.folder)
-        self.cam, _, _ = load_calibrations(cfg, self.reader, use_current_calib)
         self.rows = read_rows(self.folder / "raw.csv")
         self.events = read_events(self.folder / "events.csv")
-        self.tracking = read_tracking(self.folder / "scene_tracking.csv")
         self.dishes = dish_names(cfg)
         r = self.rows
         self.t = np.array([float(x["t"]) for x in r])
         self.valid = np.array([x["valid"] == "1" for x in r])
         self.aoi = [x["aoi"] for x in r]
         self.raw_px = np.array([[num(x["gaze_raw_x"]), num(x["gaze_raw_y"])] for x in r]).reshape(-1, 2)
-        self.tray = np.array([[num(x["tray_X_mm"]), num(x["tray_Y_mm"])] for x in r]).reshape(-1, 2)
         self.dt_med = float(np.median(np.diff(self.t))) if len(self.t) > 1 else 0.0
         self.dwells = number_dwells(self.events, self.dishes)
+
+    def sample_at(self, t):
+        i = bisect.bisect_left(self.t, t)
+        cands = [j for j in (i - 1, i) if 0 <= j < len(self.t)]
+        if not cands:
+            return None
+        j = min(cands, key=lambda k: abs(self.t[k] - t))
+        return j if abs(self.t[j] - t) <= 2 * self.dt_med + 1e-9 else None
+
+    def event_at(self, t):
+        for k, ev in self.dwells:
+            if ev.start <= t <= ev.end:
+                return f"{ev.type} {k}: dia {ev.aoi_or_from} ({ev.duration:.2f} s)"
+        for ev in self.events:
+            if not ev.is_dwell and ev.start <= t <= ev.end:
+                return f"{ev.type}: {ev.aoi_or_from} -> {ev.to} ({ev.duration:.2f} s)"
+        return ""
+
+
+class SessionData(GazeSamples):
+    """Additional geometry for sessions with tray tracking."""
+
+    def __init__(self, folder, cfg: dict, use_current_calib=False):
+        super().__init__(folder, cfg)
+        self.cfg = cfg
+        self.reader = SessionReader(self.folder)
+        self.cam, _, _ = load_calibrations(cfg, self.reader, use_current_calib)
+        self.tracking = read_tracking(self.folder / "scene_tracking.csv")
+        self.tray = np.array([[num(x["tray_X_mm"]), num(x["tray_Y_mm"])] for x in self.rows]).reshape(-1, 2)
         self.centroids = {}
         for k, ev in self.dwells:
             m = (self.t >= ev.start) & (self.t <= ev.end) & np.array([a == ev.aoi_or_from for a in self.aoi])
@@ -152,23 +179,6 @@ class SessionData:
         px = self.cam.project(n)
         px[np.abs(n).max(axis=1) > self.norm_bound] = np.nan
         return px
-
-    def sample_at(self, t):
-        i = bisect.bisect_left(self.t, t)
-        cands = [j for j in (i - 1, i) if 0 <= j < len(self.t)]
-        if not cands:
-            return None
-        j = min(cands, key=lambda k: abs(self.t[k] - t))
-        return j if abs(self.t[j] - t) <= 2 * self.dt_med + 1e-9 else None
-
-    def event_at(self, t):
-        for k, ev in self.dwells:
-            if ev.start <= t <= ev.end:
-                return f"{ev.type} {k}: dia {ev.aoi_or_from} ({ev.duration:.2f} s)"
-        for ev in self.events:
-            if not ev.is_dwell and ev.start <= t <= ev.end:
-                return f"{ev.type}: {ev.aoi_or_from} -> {ev.to} ({ev.duration:.2f} s)"
-        return ""
 
 
 def draw_polyline_px(img, px, color, closed, scale, thick=2):
@@ -381,7 +391,103 @@ def render_video(data: SessionData, out_path: Path, panel: bool = True) -> Path:
     return out_path
 
 
+def draw_scene_gaze(frame, data, t, scale, trail_s, start):
+    """Draw the latest continuous run of raw camera pixels. Never join across blinks or dropped samples."""
+    j = data.sample_at(t)
+    gap = min(0.1, 3 * data.dt_med)
+    if j is None or abs(t - data.t[j]) > gap or not data.valid[j] or not np.isfinite(data.raw_px[j]).all():
+        return "NO GAZE"
+    h, w = frame.shape[:2]
+    i = min(j, bisect.bisect_left(data.t, max(start, t - trail_s)))
+    px = data.raw_px[i:j + 1] * scale
+    good = data.valid[i:j + 1] & ((px >= 0) & (px < (w, h))).all(axis=1)
+    if not good[-1]:
+        return "OFF SCREEN"
+    breaks = np.flatnonzero(~good[:-1] | (np.diff(data.t[i:j + 1]) > gap))
+    points = np.rint(px[breaks[-1] + 1 if len(breaks) else 0:]).astype(np.int32)
+    ink, cyan, red = (28, 20, 16), (240, 232, 35), (72, 54, 255)
+    if len(points) > 1:
+        cv2.polylines(frame, [points], False, ink, 6, cv2.LINE_AA)
+        cv2.polylines(frame, [points], False, cyan, 3, cv2.LINE_AA)
+    center = tuple(points[-1])
+    cv2.circle(frame, center, 14, ink, 6, cv2.LINE_AA)
+    cv2.circle(frame, center, 14, red, 3, cv2.LINE_AA)
+    cv2.circle(frame, center, 5, ink, -1, cv2.LINE_AA)
+    cv2.circle(frame, center, 3, (255, 255, 255), -1, cv2.LINE_AA)
+    return f"AOI  {data.aoi[j]}    {data.event_at(t)}"
+
+
+def render_scene_video(reader, cfg):
+    """Resample scene frames by capture time, independent of the AVI frame rate or YOLO throughput."""
+    folder = reader.folder
+    if not (folder / "scene_frames.csv").is_file():
+        raise ConfigError(f"{folder}: phiên này chưa ghi cảnh. Chạy lại src.run_live với --gaze-video.")
+    for name in ("raw.csv", "events.csv"):
+        if not (folder / name).is_file():
+            raise ConfigError(f"{folder}: thiếu {name} để dựng video điểm nhìn.")
+    recorded = reader.meta.get("config") or cfg
+    data = GazeSamples(folder, recorded)
+    if not len(data.t):
+        raise ConfigError("raw.csv chưa có mẫu mắt để dựng video.")
+    offset = float(recorded["timing"]["scene_latency_offset_s"])
+    max_dt = float(recorded["aoi"]["max_scene_dt_s"])
+    rc = cfg["render"]
+    fps, speed, trail = float(rc["fps"]), float(rc["speed"]), float(rc["trail_s"])
+    if not (fps > 0 and speed > 0 and trail >= 0):
+        raise ConfigError("render.fps và render.speed phải dương, render.trail_s không được âm.")
+    step = speed / fps
+    out = folder / "gaze_render.mp4"
+    with closing(reader.frames("scene")) as frames, TemporaryDirectory(dir=folder) as tmp:
+        current = next(frames, None)
+        if current is None:
+            raise ConfigError("Phiên chưa có khung hình cảnh.")
+        h, w = current[1].shape[:2]
+        sw = int(rc.get("scene_width") or w) // 2 * 2
+        sh = round(h * sw / w / 2) * 2
+        scale = np.array([sw / w, sh / h])
+        temp = Path(tmp) / out.name
+        writer = cv2.VideoWriter(str(temp), cv2.VideoWriter_fourcc(*rc["fourcc"]), fps, (sw, sh + 48))
+        if not writer.isOpened():
+            raise RuntimeError(f"Không tạo được {out} với codec {rc['fourcc']}")
+        t0 = start = current[0]["t"] - offset
+        k = 0
+        try:
+            while current is not None:
+                row, image = current
+                scene_t = row["t"] - offset
+                current = next(frames, None)
+                if current is None:
+                    end = float(reader.meta.get("duration_s", scene_t + step)) - offset
+                    until = max(scene_t + 1e-9, min(end, scene_t + max_dt))
+                else:
+                    # Each scene owns the interval up to the midpoint to the next capture.
+                    until = (scene_t + current[0]["t"] - offset) / 2
+                base = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA)
+                while t0 + k * step < until:
+                    t = t0 + k * step
+                    frame = np.full((sh + 48, sw, 3), (33, 24, 17), np.uint8)
+                    if abs(t - scene_t) <= max_dt:
+                        frame[:sh] = base
+                        status = draw_scene_gaze(frame[:sh], data, t, scale, trail, start)
+                    else:
+                        status = "NO SCENE"
+                        start = t + step
+                    text(frame, f"{t:6.2f} s    {status}", (14, sh + 31), min(0.62, sw / 1250))
+                    writer.write(frame)
+                    k += 1
+        finally:
+            writer.release()
+        temp.replace(out)
+    return out
+
+
 def render_all(folder, cfg: dict, video=True, png=True, use_current_calib=False, panel=None) -> list:
+    reader = SessionReader(folder)
+    mode = reader.meta.get("aoi_mode", reader.meta.get("config", {}).get("aoi", {}).get("mode"))
+    if mode == "hybrid" or (reader.meta.get("kind") == "run_live" and not (reader.folder / "scene_tracking.csv").exists()):
+        if not video:
+            raise ConfigError("Phiên này chỉ có thể dựng video 2D, không có tọa độ khay để vẽ PNG.")
+        return [render_scene_video(reader, cfg)]
     data = SessionData(folder, cfg, use_current_calib)
     out = []
     if png:

@@ -3,24 +3,26 @@
     python -m src.calib_gaze
 
 Steps (wear the glasses, scene camera looking at the tray):
-  1. SPACE, then roll the eyes over the whole tray for gaze_calibration.look_around_s: the eyeball
-     centre is estimated from the pupil ellipses (JEO), then LOCKED: it never changes afterwards.
-  2. SPACE, then close the eyes for eyes_closed_s (a beep says when to open them): the pupil
+  1. SPACE, then look in different directions with the head still. No plates are needed.
+     The eyeball centre is estimated from the pupil ellipses (JEO), then locked.
+  2. SPACE, then close the eyes for eyes_closed_s (two tones signal when to open them): the pupil
      confidence with and without a pupil gives a suggested pupil_detector.valid_conf_threshold.
   3. Five targets CENTER, TOP, BOTTOM, LEFT, RIGHT. Keep the head still, look at the target, SPACE.
      target_mode marker: hold the calibration card on the tray edge on the side of the shown spot
                          (CENTER: the middle of the tray) and look at its red dot. The target is
                          where the card is detected, so the five targets span the tray itself.
-     target_mode screen: look at the red dot drawn on the image (a fingertip on that spot helps).
-  4. The calibration is saved with its error in degrees. V: check on other points; R: start again;
-     Q / ESC: quit.
+     target_mode screen: align a fingertip with the red dot in the scene preview, then look at the real fingertip.
+  4. Check fit error. A large error requires S to save. T: retry just the five targets.
+     V: check on other points. R: start again. Q / ESC: quit. B: test the audio before step 2.
 Result: calib/<gaze_calibration.file>.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import subprocess
 import sys
+import threading
 import time
 
 import cv2
@@ -30,7 +32,7 @@ from . import ui
 from .aoi import make_detector, marker_center_normalized
 from .capture import start_cameras, stop_cameras
 from .config import ConfigError, apply_runtime, calib_path, load_config, require, save_yaml
-from .jeo_gaze import TARGET_NAMES, EyeModel, build_calibration, compute_gaze_vector
+from .jeo_gaze import TARGET_NAMES, EyeModel, build_calibration, compute_gaze_vector, fit_warning
 from .jeo_pupil import PupilParams, crop_to_aspect_ratio, detect_pupil
 from .scene_camera import SceneCamera
 
@@ -94,6 +96,10 @@ class GazeCalibrator:
         self.open_conf, self.closed_conf = [], []
         self.suggestion = None
         self.threshold = None
+        self.reset_targets()
+
+    def reset_targets(self):
+        """Repeat the point measurements while retaining this wearing's eye centre and threshold."""
         self.samples = [None] * len(TARGET_NAMES)
         self.calibration = None
         self.residuals = None
@@ -232,15 +238,50 @@ def print_fit(cal: GazeCalibrator, path):
               f"conf trung vị mở {s['open_conf_median']:.2f} / nhắm {s['closed_conf_median']:.2f})")
         if cal.cfg_threshold is None:
             print("  → config.yaml đang để trống: các lệnh sau tự dùng giá trị này từ file calibration")
-    print(f"→ {path}")
+    if path is not None:
+        print(f"→ {path}")
 
 
-def beep():
-    try:
-        import winsound
-        winsound.MessageBeep()
-    except Exception:
-        print("\a", end="", flush=True)
+def beep() -> bool:
+    """Play two short tones even in terminals that ignore the ASCII bell."""
+    if sys.platform == "win32":
+        try:
+            import winsound
+            winsound.Beep(880, 160)
+            winsound.Beep(1175, 160)
+            return True
+        except (ImportError, OSError, RuntimeError):
+            pass
+    elif sys.platform.startswith("linux"):
+        rate = 44100
+        t = np.arange(int(0.16 * rate)) / rate
+        envelope = 7000 * np.minimum(1, np.minimum(t, t[-1] - t) / 0.008)
+        tones = [envelope * np.sin(2 * np.pi * f * t) for f in (880, 1175)]
+        pcm = np.concatenate([tones[0], np.zeros(rate // 12), tones[1]]).astype("<i2").tobytes()
+        for command in (["paplay", "--raw", "--format=s16le", "--channels=1", f"--rate={rate}"],
+                        ["aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate)]):
+            try:
+                subprocess.run(command, input=pcm, check=True, timeout=3, stderr=subprocess.PIPE)
+                return True
+            except (OSError, subprocess.SubprocessError):
+                continue
+    print("\aKhông phát được âm báo. Kiểm tra loa hoặc đếm thời gian nhắm mắt.", file=sys.stderr, flush=True)
+    return False
+
+
+def finish_targets(cal):
+    """Keep the previous file intact while the user reviews a poor fit."""
+    ok, msg = cal.build()
+    if not ok:
+        return "targets", msg
+    warning = fit_warning(cal.fit, cal.gc)
+    if warning:
+        print_fit(cal, None)
+        print(f"CẢNH BÁO: {warning} Chưa lưu. Bấm T để đo lại 5 điểm, S nếu vẫn muốn lưu.")
+        return "review", f"RMS {cal.fit['rms_deg']:.1f} do ({cal.fit['rms_px']:.0f} px). CHUA LUU."
+    path = cal.save()
+    print_fit(cal, path)
+    return "done", f"DA LUU. RMS {cal.fit['rms_deg']:.2f} do"
 
 
 def run(cfg: dict) -> int:
@@ -289,10 +330,11 @@ def run(cfg: dict) -> int:
             if state == "look" and now - t_state >= look_s:
                 state, msg = "closed_ready", ""
             elif state == "closed" and now - t_state >= closed_s:
-                beep()
+                threading.Thread(target=beep, daemon=True).start()
                 ok, msg = cal.finish_eye_steps()
                 if ok:
                     state, k = "targets", 0
+                    msg = "MO MAT. Giu dau yen trong ca 5 diem."
                     s = cal.suggestion
                     print(f"Bước 2 xong. Tâm mắt ({cal.eye.center[0]:.1f}, {cal.eye.center[1]:.1f}) [{cal.eye.source}], "
                           f"ngưỡng conf dùng {cal.threshold:.3f}" +
@@ -338,13 +380,8 @@ def run(cfg: dict) -> int:
                         msg = f"{TARGET_NAMES[k]}: {meas['n_samples']} mau"
                         k += 1
                         if k == len(TARGET_NAMES):
-                            ok, msg = cal.build()
-                            if ok:
-                                path = cal.save()
-                                print_fit(cal, path)
-                                state = "done"
-                                msg = f"DA LUU. RMS {cal.fit['rms_deg']:.2f} do. V: kiem tra | R: lam lai | Q: thoat"
-                            else:
+                            state, msg = finish_targets(cal)
+                            if state == "targets":
                                 k = 0
                     else:
                         deg = cal.add_validation(meas, target)
@@ -391,22 +428,24 @@ def run(cfg: dict) -> int:
                         if np.isfinite(q).all():
                             cv2.circle(sc, tuple(int(v) for v in q), 14, ui.CYAN, 3, cv2.LINE_AA)
                 prompt = {
-                    "start": f"Buoc 1: SPACE roi dao mat khap khay trong {look_s:g} s",
-                    "look": f"Dao mat khap khay... con {max(0.0, look_s - (now - t_state)):.1f} s",
-                    "closed_ready": f"Buoc 2: SPACE roi NHAM MAT {closed_s:g} s, nghe tieng bip thi mo mat",
-                    "closed": "Dang nham mat...",
+                    "start": f"Buoc 1: SPACE de do tam mat ({look_s:g} s). Giu dau yen, nhin nhieu huong. B: thu am",
+                    "look": f"Giu dau yen, dao mat len, xuong, trai, phai... con {max(0.0, look_s - (now - t_state)):.1f} s",
+                    "closed_ready": f"Buoc 2: SPACE roi NHAM MAT {closed_s:g} s. Nghe 2 tieng bip thi mo mat. B: thu am",
+                    "closed": f"NHAM MAT... con {max(0.0, closed_s - (now - t_state)):.1f} s",
                     "targets": (f"Buoc 3 ({k + 1}/5) {TARGET_NAMES[k]}: " +
                                 ("the o mep khay phia vong vang (CENTER: giua khay), nhin cham do, SPACE"
                                  if cal.mode == "marker"
-                                 else "nhin cham do, SPACE")) if k < len(TARGET_NAMES) else "",
-                    "done": "Xong. V: kiem tra them diem | R: lam lai | Q: thoat",
+                                 else "dat ngon tay trung cham do, nhin ngon tay that, SPACE")) if k < len(TARGET_NAMES) else "",
+                    "review": "Sai so lon! T: do lai 5 diem | R: tu dau | S: van luu | Q: thoat khong luu",
+                    "done": "Xong. V: kiem tra | T: do lai 5 diem | R: tu dau | Q: thoat",
                     "validate": ("Kiem tra: " + ("dat the bat ky dau, nhin cham do, SPACE; ENTER khi xong"
                                                  if cal.mode == "marker" else f"nhin cham do ({val_k + 1}/{len(val_px)}), SPACE")),
                 }[state]
                 if sampling is not None:
                     prompt = "DANG LAY MAU: nhin yen vao diem..."
                 vis = ui.hstack([eye, sc], height=sc.shape[0])
-                ui.lines(vis, [prompt] + ([msg] if msg else []), (10, 30), 0.8)
+                ui.lines(vis, [prompt] + ([msg] if msg else []), (10, 30), 0.8,
+                         ui.YELLOW if state == "review" else ui.WHITE)
                 vis, _ = ui.fit_width(vis, cfg["display"]["max_width"])
                 cv2.imshow(win, vis)
             key = ui.key(1)
@@ -416,6 +455,15 @@ def run(cfg: dict) -> int:
             if key == ord("r"):
                 cal.reset()
                 state, k, val_k, sampling, msg = "start", 0, 0, None, ""
+            elif key == ord("b") and state in ("start", "closed_ready"):
+                threading.Thread(target=beep, daemon=True).start()
+            elif key == ord("t") and state in ("targets", "review", "done", "validate"):
+                cal.reset_targets()
+                state, k, val_k, sampling, msg = "targets", 0, 0, None, "Do lai 5 diem. Giu dau yen."
+            elif key == ord("s") and state == "review":
+                path = cal.save()
+                print(f"Đã lưu theo yêu cầu → {path}")
+                state, msg = "done", f"DA LUU. RMS {cal.fit['rms_deg']:.2f} do"
             elif key == ui.KEY_SPACE and sampling is None:
                 if state == "start":
                     state, t_state = "look", time.perf_counter()
@@ -436,7 +484,9 @@ def run(cfg: dict) -> int:
     finally:
         stop_cameras(cams)
         cv2.destroyAllWindows()
-    if cal.calibration is None:
+    if state == "review":
+        print("Đã thoát mà không lưu bản hiệu chuẩn có sai số lớn.")
+    elif cal.calibration is None:
         print("Chưa có calibration mới (chưa đủ 5 điểm).")
     return 0
 
@@ -444,7 +494,10 @@ def run(cfg: dict) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Pha 2b: calibration điểm nhìn 5 điểm (JEO)")
     ap.add_argument("--config")
+    ap.add_argument("--test-beep", action="store_true", help="thử âm báo, không mở camera")
     args = ap.parse_args(argv)
+    if args.test_beep:
+        return 0 if beep() else 1
     cfg = load_config(args.config)
     apply_runtime(cfg)
     try:

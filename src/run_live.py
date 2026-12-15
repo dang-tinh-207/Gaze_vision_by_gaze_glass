@@ -2,7 +2,8 @@
 writes raw.csv + events.csv (and with live.record_video the two videos) into outputs/sessions/<time>/.
 
     python -m src.run_live
-Keys (window or console): D display on/off | Q quit.
+    python -m src.run_live --gaze-video   # record scene and render gaze_render.mp4 on exit
+Keys: D display on/off | Q quit | A/B/C mark a known gaze target | SPACE pause scoring.
 
 Each pupil sample waits until a scene frame at or after its time has been analysed (or until
 aoi.max_scene_dt_s has passed), so it is matched like in offline processing. The printed aoi
@@ -27,14 +28,16 @@ import cv2
 import numpy as np
 
 from . import ui
+from .annotate import marks_to_segments, write_gt
 from .aoi import AoiClassifier, TrayLocator, aoi_mode, dish_names
 from .capture import FpsMeter, format_report, start_cameras, stop_cameras
 from .config import ConfigError, apply_runtime, load_config, output_dir, require, save_yaml
 from .events import EVENT_COLUMNS, EventDetector, label_of
+from .evaluate import evaluate
 from .gaze_pipeline import GazeMapper, RawBuilder, RawWriter, SceneState, SceneTimeline, load_gaze_calibration
 from .hybrid_aoi import STAGES, HybridLocator, draw_scene, mean_p95
 from .jeo_pupil import PupilParams, crop_to_aspect_ratio, detect_pupil
-from .overlay import DISH_COLORS, circle_mm
+from .overlay import DISH_COLORS, circle_mm, render_all
 from .scene_camera import SceneCamera
 from .session import copy_calibrations, session_meta, writer_for
 
@@ -111,6 +114,19 @@ def match_window_hint(b: dict, max_dt: float) -> str | None:
         return None
     return (f"  ⚠ xử lý cảnh quá chậm so với aoi.max_scene_dt_s = {max_dt:g}: một phần mẫu bị 'unknown'. "
             f"Tăng tốc, hoặc đặt ≥ {math.ceil(need * 20) / 20:g} (nhãn trễ hơn và kém chính xác khi đầu/đĩa chuyển động)")
+
+
+def score_gaze(folder, cfg, marks, end):
+    """Use only explicitly marked time ranges. SPACE starts a gap between targets."""
+    segments = [(s, e, label) for s, e, label in marks_to_segments(marks, end) if label is not None]
+    if not segments:
+        return None
+    write_gt(folder / "gt.csv", segments)
+    result = evaluate(folder, cfg)
+    n = result["n"]
+    correct = int(np.trace(result["confusion"]))
+    return {"correct": correct, "samples": n, "accuracy": correct / n if n else None,
+            "exclude_invalid": bool(cfg["evaluate"]["exclude_invalid"])}
 
 
 def describe(ev) -> str:
@@ -267,7 +283,7 @@ def draw(pipe: LivePipeline, scene_state, cfg):
     return img
 
 
-def run(cfg: dict) -> int:
+def run(cfg: dict, *, gaze_video=False) -> int:
     # every setting and calibration is checked before a camera opens
     lc = cfg["live"]
     display = bool(require(lc, "display", "live"))
@@ -275,6 +291,7 @@ def run(cfg: dict) -> int:
     print_every = float(require(lc, "print_interval_s", "live"))
     max_lag = float(require(lc, "max_lag_s", "live"))
     record_video = bool(require(lc, "record_video", "live"))
+    roles = ("pupil", "scene") if record_video else ("scene",) if gaze_video else ()
     skip_dup = bool(require(cfg["record"], "skip_scene_duplicates", "record"))
     folder = output_dir(cfg, "sessions", dt.datetime.now().strftime("%Y%m%d_%H%M%S"))
     try:
@@ -292,13 +309,20 @@ def run(cfg: dict) -> int:
         pipe.close()
         raise
     try:
-        return _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_lag, record_video, skip_dup)
+        if gaze_video:
+            print("Đang ghi cảnh. Bấm Q để kết thúc và dựng video điểm nhìn.", flush=True)
+        status = _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_lag, roles, skip_dup)
     finally:
         stop_cameras(cams)
         cv2.destroyAllWindows()
+    if status == 0 and gaze_video:
+        print("Đang dựng video điểm nhìn ...", flush=True)
+        for path in render_all(folder, cfg, png=False):
+            print(f"→ {path}")
+    return status
 
 
-def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_lag, record_video, skip_dup) -> int:
+def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_lag, roles, skip_dup) -> int:
     for th in cams.values():
         print(format_report(th.report))
         th.clear_queue()
@@ -306,7 +330,7 @@ def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_la
     t0 = time.perf_counter()
     pipe.t0 = t0
     copy_calibrations(cfg, folder)
-    writers = {r: writer_for(cfg, folder, r, t0) for r in ("pupil", "scene")} if record_video else {}
+    writers = {r: writer_for(cfg, folder, r, t0) for r in roles}
     stop = threading.Event()
     latest_scene = [None]
     scene_error = []
@@ -342,7 +366,15 @@ def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_la
     pacer = ui.Pacer(display_fps)
     next_print = time.perf_counter()
     skipped = 0
+    dishes = dish_names(cfg)
+    keys = cfg.get("annotate", {}).get("keys", {})
+    targets = {str(k).lower(): str(v) for k, v in keys.items()
+               if str(v) in dishes and str(k).lower() not in ("q", "d", " ")}
+    marks = []
     print(f"Đang chạy → {folder}\nD: bật/tắt cửa sổ | Q: dừng (gõ trong cửa sổ hoặc console)")
+    if targets:
+        hint_keys = "  ".join(f"{k.upper()}={v}" for k, v in targets.items())
+        print(f"Khi nhìn ổn định, bấm phím đánh dấu đĩa thật ({hint_keys}). SPACE tạm dừng chấm điểm.")
     try:
         while True:
             f = cams["pupil"].get(timeout=0.05)
@@ -374,13 +406,21 @@ def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_la
                       flush=True)
             k = None
             if display and latest_scene[0] is not None and pacer.due():
-                cv2.imshow(win, draw(pipe, latest_scene[0], cfg))
+                image = draw(pipe, latest_scene[0], cfg)
+                if marks and marks[-1][1] is not None:
+                    ui.text(image, f"DANG CHAM: {marks[-1][1]}   SPACE: tam dung", (10, 96), 0.65, ui.GREEN)
+                cv2.imshow(win, image)
                 kk = ui.key(1)
                 k = chr(kk) if 0 <= kk < 256 else None
             ck = console_key()
             k = ck or k
             if k == "q":
                 break
+            if k in targets or k == " ":
+                target = targets.get(k)
+                if target != (marks[-1][1] if marks else None):
+                    marks.append((time.perf_counter() - t0, target))
+                    print(f"Đang chấm đĩa {target}" if target else "Tạm dừng chấm điểm.", flush=True)
             if k == "d":
                 display = not display
                 if not display:
@@ -388,6 +428,7 @@ def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_la
     except KeyboardInterrupt:
         pass
     finally:
+        score_end = time.perf_counter() - t0
         stop.set()
         worker.join(timeout=2.0)
         t_end = time.perf_counter()
@@ -406,6 +447,7 @@ def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_la
         pipe.close()
         for w in writers.values():
             w.close()
+        speed["gaze"] = score_gaze(folder, cfg, marks, score_end)
         meta = session_meta(cfg, t_end - t0, {r: w.written for r, w in writers.items()},
                             {r: th.report for r, th in cams.items()})
         meta.update({"kind": "run_live", "raw_rows": pipe.n_rows, "events": len(pipe.events), "camera_stats": stats,
@@ -416,6 +458,11 @@ def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_la
         print(f"Đã lưu {pipe.n_rows} mẫu, {len(pipe.events)} event → {folder}"
               + (f" | bỏ qua {skipped} frame mắt vì máy không kịp (live.max_lag_s)" if skipped else ""))
         print(format_speed(speed))
+        gaze = speed["gaze"]
+        if gaze and gaze["samples"]:
+            print(f"Nhìn đúng đĩa {100 * gaze['accuracy']:.1f}% ({gaze['correct']}/{gaze['samples']} mẫu đã chấm)")
+        else:
+            print("Độ chính xác nhìn đĩa N/A vì chưa có mẫu mắt kèm nhãn tham chiếu.")
         hint = match_window_hint(speed, pipe.max_dt)
         if hint:
             print(hint)
@@ -425,6 +472,7 @@ def _run_loop(cfg, folder, pipe, cams, display, display_fps, print_every, max_la
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Pha 7: chạy realtime, in đĩa đang nhìn và event")
     ap.add_argument("--no-display", action="store_true")
+    ap.add_argument("--gaze-video", action="store_true", help="ghi camera cảnh và dựng gaze_render.mp4 khi dừng")
     ap.add_argument("--config")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
@@ -432,7 +480,7 @@ def main(argv=None) -> int:
     if args.no_display:
         cfg["live"]["display"] = False
     try:
-        return run(cfg)
+        return run(cfg, gaze_video=args.gaze_video)
     except (ConfigError, RuntimeError, TimeoutError) as exc:
         print(f"LỖI: {exc}", file=sys.stderr)
         return 1

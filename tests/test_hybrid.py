@@ -21,12 +21,12 @@ import cv2
 import numpy as np
 import yaml
 
-from src import run_live, run_test
+from src import overlay, run_live, run_test
 from src.aoi import dish_names, make_detector
 from src.capture import Frame
-from src.config import ConfigError, calib_path, project_path
-from src.events import read_events, read_rows
-from src.gaze_pipeline import GazeMapper, load_gaze_calibration
+from src.config import ConfigError, calib_path, project_path, save_yaml
+from src.events import detect_events, read_events, read_rows, write_events
+from src.gaze_pipeline import GazeMapper, RawWriter, load_gaze_calibration
 from src.hybrid_aoi import (MODELS_DIR, HybridLocator, HybridScene, PlateSegmenter, associate, draw_scene,
                             drop_duplicates, letterbox, make_dish)
 from src.make_markers import dish_tags_page
@@ -298,28 +298,49 @@ class LiveWithMovingDishes(unittest.TestCase):
               for r in rows if min(abs(float(r["t"]) - s) for s in (1.2, 2.2, SWAP_T, 3.0)) > 0.06]
         self.assertGreater(np.mean(ok), 0.99)
 
-    def run_live(self, delay_s):
+    def run_live(self, delay_s, *args):
         out = io.StringIO()
         sessions = self.tmp / "outputs" / "sessions"
         shutil.rmtree(sessions, ignore_errors=True)
         config = synth.write_config(self.cfg, self.tmp / "config.yaml")
         with mock.patch.object(run_live, "HybridLocator",
                                lambda cfg: HybridLocator(cfg, synth.ColorSegmenter(delay_s))), redirect_stdout(out):
-            code = run_live.main(["--config", str(config)])
+            code = run_live.main(["--config", str(config), *args])
         self.assertEqual(code, 0, out.getvalue())
         (folder,) = list(sessions.iterdir())
+        self.assertFalse((folder / "pupil.avi").exists())
+        for name in ("scene.avi", "scene_frames.csv", "gaze_render.mp4"):
+            self.assertEqual((folder / name).exists(), "--gaze-video" in args)
         meta = yaml.safe_load((folder / "session.yaml").read_text(encoding="utf-8"))
         return out.getvalue(), read_events(folder / "events.csv"), meta["benchmark"]
 
     def test_run_live(self):
-        text, events, b = self.run_live(0.02)
+        keys = iter(["a"] + [None] * 45 + [" "])
+        with mock.patch.object(run_live, "console_key", side_effect=lambda: next(keys, None)):
+            text, events, b = self.run_live(0.02)
         self.check_dwells(events, 0.12)
         self.assertIn("TỐC ĐỘ", text)
+        self.assertGreater(b["gaze"]["samples"], 0)
+        self.assertLess(b["gaze"]["samples"], 120)
+        self.assertIn("Nhìn đúng đĩa", text)
         self.assertEqual(set(b["scene_ms"]), {"aruco", "yolo", "mask", "match", "total"})
         self.assertGreater(b["scene_ms"]["total"]["mean"], 20)
 
+    def test_gaze_video(self):
+        text, _, _ = self.run_live(0.0, "--gaze-video")
+        self.assertIn("gaze_render.mp4", text)
+        video = next((self.tmp / "outputs" / "sessions").glob("*/gaze_render.mp4"))
+        cap = cv2.VideoCapture(str(video))
+        try:
+            self.assertTrue(cap.read()[0])
+            duration = cap.get(cv2.CAP_PROP_FRAME_COUNT) / cap.get(cv2.CAP_PROP_FPS)
+            self.assertAlmostEqual(duration, DURATION, delta=0.4)
+        finally:
+            cap.release()
+
     def test_slow_model_skips_old_frames_and_leaves_the_pupil_alone(self):
         text, _, b = self.run_live(0.2)                                 # 5 fps model on an 18.6 fps camera
+        self.assertIsNone(b["gaze"])
         self.assertIn("aoi.max_scene_dt_s", text)
         self.assertGreater(b["dropped"]["scene_superseded"], 0.5 * self.n_scene)
         self.assertEqual(b["dropped"]["scene_queue_full"], 0)
@@ -333,6 +354,52 @@ class LiveWithMovingDishes(unittest.TestCase):
         with redirect_stderr(err), redirect_stdout(io.StringIO()):
             self.assertEqual(run_test.main(["--config", str(config), "--no-preview"]), 1)
         self.assertIn("aoi.mode", err.getvalue())
+
+
+class GazeVideo(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.cfg = hybrid_config(self.folder)
+        self.cfg["render"].update(fps=20, scene_width=320, speed=1)
+        self.cfg["timing"]["scene_latency_offset_s"] = 0.05
+        save_yaml(self.folder / "session.yaml", {"kind": "run_live", "config": self.cfg, "duration_s": 0.45})
+        raw = RawWriter(self.folder / "raw.csv")
+        for i in range(40):
+            # A blink separates two distant groups. seq is independent of the AVI index.
+            valid = not 9 <= i <= 11
+            raw.write(dict(t=i / 100, seq=i, valid=int(valid), aoi="A" if valid else "invalid",
+                           gaze_raw_x=60 if i < 10 else 260, gaze_raw_y=75, gaze_img_x=150, gaze_img_y=90))
+        raw.close()
+        rows = read_rows(self.folder / "raw.csv")
+        write_events(self.folder / "events.csv", detect_events(rows, self.cfg))
+
+    def test_no_scene_explains_how_to_record(self):
+        with self.assertRaisesRegex(ConfigError, "--gaze-video"):
+            overlay.render_all(self.folder, self.cfg)
+
+    def test_scene_timing_and_blink(self):
+        # Despite the 30 fps header, the first two captures are 150 ms apart.
+        sw = FrameWriter(self.folder, "scene", "MJPG", 30, 0)
+        for i, t in enumerate([0.05, 0.20, 0.30, 0.40]):
+            sw.write(np.full((180, 320, 3), 20 + 50 * i, np.uint8), t, 12 + i * 2)
+        sw.close()
+        self.cfg["timing"]["scene_latency_offset_s"] = 0  # replay must use the saved offset
+        (video,) = overlay.render_all(self.folder, self.cfg)
+        cap = cv2.VideoCapture(str(video))
+        try:
+            self.assertEqual(cap.get(cv2.CAP_PROP_FPS), 20)
+            self.assertEqual(cap.get(cv2.CAP_PROP_FRAME_COUNT), 8)
+            frames = [cap.read()[1] for _ in range(8)]
+        finally:
+            cap.release()
+        for image, level in zip(frames[:4], (20, 20, 70, 70)):
+            self.assertAlmostEqual(float(image[20, 20].mean()), level, delta=10)
+        self.assertGreater(frames[0][75, 60].mean(), 190)
+        self.assertLess(frames[2][:180].max(), 110)   # no marker during blink
+        self.assertGreater(frames[3][75, 260].mean(), 190)
+        self.assertLess(frames[3][70:80, 100:200].max(), 110)  # no line through the missing gaze
 
 
 class ModelSelection(unittest.TestCase):

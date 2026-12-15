@@ -27,6 +27,30 @@ Mở PowerShell trong thư mục có `config.yaml`. Nếu dùng bản ZIP, giả
 
 Đạt khi dòng cuối là `thấy 3 đĩa, định danh được: ABC`.
 
+**Thử riêng camera cảnh trước khi đeo kính.** Hướng camera vào bàn có đĩa rồi chạy lệnh sau trong môi trường hybrid. Đổi `3` thành số đĩa thật luôn thấy trong khung. Nếu số đĩa thay đổi, bỏ `--expected 3`.
+
+```bash
+python -m src.test_scene --device cuda:0 --expected 3
+```
+
+Chương trình chỉ mở camera cảnh, đợi 2 giây rồi lấy 3 frame cách nhau ít nhất 1 giây. Có thể đổi bằng `--warmup` và `--interval`. Mỗi lần chạy tạo một thư mục `outputs/scene_test/<thời_gian>/` chứa đúng 6 ảnh PNG. Mỗi cặp `01_before.png` và `01_after.png` dùng cùng một frame, tương tự với `02` và `03`. Ảnh sau tô vùng đĩa theo cách của `run_live`. Dấu `?` là vùng chưa ghép được với tag. Khi không có đĩa hay tag, ảnh sau giống ảnh trước.
+
+Trên Ubuntu, chạy `ls -l /dev/v4l/by-id/` để tìm hai camera USB. Trong bản sao cấu hình, đặt `backend: any` cho từng camera, dùng đường dẫn đầy đủ kết thúc bằng `-video-index0` làm `index` để tránh chọn nhầm sau khi khởi động lại. Truyền cùng `--config` cho cả ba lệnh `src.test_scene`, `src.calib_gaze` và `src.run_live`.
+
+File `metrics.json` cạnh 6 ảnh ghi các kết quả sau.
+
+- FPS camera tính từ số thứ tự và thời điểm nhận frame đầu đến frame cuối. FPS sau lọc trùng bỏ các lần driver gửi lặp ảnh theo `capture.duplicate_check_stride`.
+- FPS xử lý cảnh đo YOLOE, ArUco, xử lý mask và ghép tag sau khi làm nóng model. Mặc định chạy 10 vòng trên 3 ảnh, bỏ thời gian chờ camera và ghi PNG. Dùng `--rounds` để đổi số vòng.
+- Độ chính xác đếm là tỉ lệ ảnh có đúng số đĩa, chỉ chấm mỗi ảnh một lần. Nếu thiếu số tham chiếu, chương trình in `N/A`. Đếm đúng vẫn có thể vừa sót một đĩa vừa nhận nhầm một vật khác.
+
+Để chấm **mask** với bộ kiểm thử có nhãn polygon YOLO lớp 0 trong thư mục `labels/` cạnh `images/`, chạy lệnh sau ở máy có dữ liệu.
+
+```bash
+python -m src.test_scene --dataset ../Plate_Segmentation/datasets/plates/test.txt
+```
+
+Kết quả ở `outputs/plate_benchmark/<thời_gian>/metrics.json`. Gaze so khớp từng đĩa theo độ tin cậy giảm dần, mỗi nhãn dùng tối đa một lần, ngưỡng IoU 0,50. Cả nhãn và vùng dự đoán đều dùng bao lồi như khi xác định điểm nhìn. Precision, recall và F1 tính trên tổng số đĩa. `frame_accuracy` là tỉ lệ ảnh có tất cả đĩa khớp nhãn, không thừa hoặc thiếu đĩa. Bộ 150 ảnh của dự án dùng nhãn tự động từ SAM nên cần kiểm chứng riêng trên ảnh camera thật.
+
 **2. Thử với kính thật:**
 
 ```powershell
@@ -168,11 +192,11 @@ Nếu ảnh của bạn sót đĩa: đặt `hybrid.imgsz: 960` và `hybrid.confi
 ```powershell
 python -m src.capture --list                  # kiểm tra index hai camera
 python -m src.calib_intrinsics --nominal      # chỉ một lần, nếu chưa có calib/scene_intrinsics.yaml
-python -m src.calib_gaze                      # calibration 5 điểm bằng thẻ ID 10; làm lại mỗi lần đeo lại kính
+python -m src.calib_gaze                      # hiệu chuẩn 5 điểm, làm lại mỗi lần đeo kính
 python -m src.run_live
 ```
 
-- `calib_gaze` làm như [bước 6](#bước-6-calibration-điểm-nhìn). Đặt thẻ ID 10 quanh vùng sẽ đặt đĩa. Không cần chép ngưỡng đồng tử vào config: khi `pupil_detector.valid_conf_threshold` là `null`, `run_live` dùng giá trị đo lúc calibration.
+- Làm theo [bước 6](#bước-6-calibration-điểm-nhìn). Mặc định `calib_gaze` hiện lần lượt 5 chấm đỏ trên ảnh cảnh, không cần thẻ ID 10. Khi `pupil_detector.valid_conf_threshold` là `null`, `run_live` dùng ngưỡng đo lúc hiệu chuẩn.
 - Intrinsics danh nghĩa (không cần bàn cờ) là đủ để chạy thử chế độ này: calibration và phân loại làm trên cùng một ảnh, nên phần lớn méo ống kính triệt tiêu nhau. Trên dữ liệu giả lập với ống kính góc rộng có méo, điểm nhìn lệch dưới 2 px, bán kính đĩa là 84 px.
 - Cửa sổ hiển thị: mask và viền từng đĩa, tên đĩa, tag kèm ID, điểm nhìn (vòng xanh lơ), ảnh mắt, thời gian dwell, tốc độ. Đĩa đang nhìn tô **vàng**. Đĩa chưa rõ tên có màu xám và dấu `?`.
 
@@ -408,25 +432,22 @@ BACKSPACE: bỏ click vừa rồi. R: làm lại. SPACE: bỏ dừng hình. Q / 
 
 ### Bước 6: calibration điểm nhìn
 
-Đeo kính như lúc ăn, ngồi đúng chỗ, camera cảnh nhìn thấy khay. Cầm thẻ calibration trong tay, hoặc nhờ người khác cầm.
+Đeo kính như lúc ăn, ngồi đúng chỗ và hướng camera cảnh về phía khay. Mặc định `gaze_calibration.target_mode` là `screen`.
 
 ```powershell
 python -m src.calib_gaze
 ```
 
-1. **Tâm mắt.** Bấm SPACE rồi đảo mắt khắp khay trong `gaze_calibration.look_around_s` giây. Tool ước lượng tâm nhãn cầu (dấu thập trên ảnh mắt) rồi khoá lại, không đổi nữa.
-2. **Ngưỡng mất đồng tử.** Bấm SPACE rồi nhắm mắt `gaze_calibration.eyes_closed_s` giây; nghe tiếng bíp thì mở mắt. Tool in giá trị đề xuất cho `pupil_detector.valid_conf_threshold`.
+1. **Ước lượng tâm mắt.** Bấm **Space**, giữ đầu yên rồi nhìn lần lượt lên, xuống, trái, phải trong 10 giây. Chưa cần đặt đĩa. Chương trình dùng hình dạng đồng tử ở nhiều hướng nhìn để ước lượng tâm nhãn cầu (dấu thập trên ảnh mắt), rồi cố định tâm này cho các bước sau.
+2. **Phân biệt mắt mở và nhắm.** Bấm **B** để thử hai tiếng bíp. Có thể thử riêng bằng `python -m src.calib_gaze --test-beep` mà không mở camera. Trên Ubuntu, chương trình dùng `paplay`, sau đó thử `aplay` nếu cần. Bấm **Space**, nhắm mắt 3 giây rồi mở khi nghe tín hiệu. Chương trình dùng các mẫu mở và nhắm để đề xuất `pupil_detector.valid_conf_threshold`.
    - Nếu ô này còn trống, tool dùng luôn giá trị đề xuất cho lần calibration này.
    - Để trống cũng được: các lệnh sau dùng giá trị lưu trong `calib/gaze_calib.yaml`. Điền số vào config.yaml khi muốn tự đặt ngưỡng.
-3. **Năm điểm** CENTER, TOP, BOTTOM, LEFT, RIGHT. Với mỗi điểm:
-   - đặt thẻ ở **mép khay** phía vòng tròn vàng trên màn hình (TOP = mép xa, BOTTOM = mép gần, CENTER = giữa khay);
-   - giữ đầu yên, nhìn vào chấm đỏ trên thẻ, bấm SPACE, nhìn tiếp đến khi dòng thông báo đổi (khoảng `sample_delay_s + sample_window_s` giây);
-   - điểm phải lấy lại nếu có ít hơn `min_samples_per_point` mẫu đồng tử hợp lệ, hoặc tool thấy thẻ ít hơn `min_marker_detections` lần.
-4. **Kết quả** lưu ở `calib/gaze_calib.yaml`, kèm sai số (độ) của từng điểm.
-   - V: kiểm tra thêm. Đặt thẻ ở chỗ bất kỳ trên khay, nhìn chấm đỏ, bấm SPACE; lặp lại vài chỗ; ENTER để kết thúc. Sai số trung bình được lưu lại và in trong `report.txt`.
-   - R: làm lại từ đầu. Q / ESC: thoát.
+3. **Năm điểm** lần lượt là giữa, trên, dưới, trái, phải. Giữ đầu yên. Đưa đầu ngón tay vào vùng khay sao cho ảnh ngón tay trùng với chấm đỏ trên hình camera cảnh. Nhìn vào **đầu ngón tay thật**, bấm **Space** và giữ ánh nhìn đến khi chấm chuyển vị trí (khoảng 1,1 giây). Nếu thiếu mẫu đồng tử hợp lệ, làm lại điểm đó.
+4. **Kiểm tra kết quả.** Nếu sai số khớp 5 điểm RMS vượt `warn_fit_rms_deg`, cửa sổ hiện **CHUA LUU** và giữ nguyên file cũ. Bấm **T** để chỉ đo lại 5 điểm nếu kính vẫn ở nguyên vị trí. **S** cho phép lưu dù có cảnh báo. Nếu không vượt ngưỡng, kết quả tự lưu vào `calib/gaze_calib.yaml`.
+   - **V** mở bước kiểm tra tuỳ chọn. Ở chế độ `screen`, làm tương tự với lưới 3 × 3 điểm kiểm tra.
+   - **R** làm lại từ đầu, **Q** hoặc **Esc** thoát. Nếu kính xê dịch, hãy đo lại cả tâm mắt.
 
-**Vì sao đặt thẻ trên mép khay** thay vì nhìn chấm đỏ vẽ trên ảnh như JEO: mô hình mắt của JEO không tuyến tính, nên calibration chỉ đúng quanh vùng có điểm đích. Trên dữ liệu giả lập:
+**Tuỳ chọn dùng thẻ ID 10.** Nếu các chấm đỏ nằm quá xa vùng đặt đĩa, đặt `target_mode: marker`. Đặt thẻ ở giữa khay rồi lần lượt ở các mép khay theo hướng vòng vàng. Nhìn tâm thẻ và bấm **Space** ở mỗi điểm. Trong chế độ này, bấm **V** để kiểm tra thêm ở các vị trí tuỳ chọn, **Enter** để kết thúc kiểm tra. Trên dữ liệu giả lập:
 - 5 điểm đích cách mép ảnh 15% (gần viền ảnh, xa khay): sai số ở giữa các điểm khoảng 2°;
 - 5 điểm đích quanh khay: RMS 0.11°.
 
@@ -554,6 +575,8 @@ python -m src.run_live --no-display
 
 - In vùng đang nhìn mỗi `live.print_interval_s` giây, và in từng event khi nó kết thúc.
 - Phím, trong cửa sổ hoặc ở console: D bật/tắt hiển thị, Q thoát.
+- Để chấm độ chính xác nhìn đĩa, khi mắt đã nhìn ổn định vào đĩa A thì nhấn **A** trong cửa sổ `run_live`. Nhấn **Space** trước khi đổi hướng nhìn để tạm dừng chấm, rồi nhấn **B** hoặc **C** khi nhìn ổn định vào đĩa tương ứng. Chọn theo đĩa thực sự nhìn. Nhấn **Q** để kết thúc và xem kết quả.
+- `session.yaml` ghi FPS ở `benchmark.fps` và tỉ lệ mẫu mắt khớp đĩa đã đánh dấu ở `benchmark.gaze.accuracy`. Chỉ các khoảng được đánh dấu mới có trong `gt.csv`. Mặc định `invalid` và `unknown` trong các khoảng này tính là sai. Không đánh dấu thì độ chính xác là `N/A`.
 - Kết quả nằm trong `outputs/sessions/<ngày_giờ>/`: `raw.csv`, `events.csv`, `session.yaml`. Với `live.record_video: true` có thêm hai video; khi đó dùng được `process`, `overlay`, `annotate` trên thư mục này.
 - Mỗi mẫu mắt chờ đến khi có frame scene cùng thời điểm (hoặc hết `aoi.max_scene_dt_s`), nên được ghép giống hệt lúc xử lý offline. Đổi lại, vùng in ra trễ hơn mắt tối đa chừng đó, cộng thời gian xử lý.
 - Nếu máy không kịp xử lý 120 frame/s, frame mắt chờ lâu hơn `live.max_lag_s` bị bỏ qua để giữ realtime. Số frame bị bỏ ghi ở `session.yaml` (`pupil_frames_skipped_lag`). Xử lý offline (`run_test`, `process`) không bỏ frame nào.
@@ -827,7 +850,7 @@ Hằng số của mô hình 3D trong `compute_gaze_vector` của JEO. Một tia 
 | Khoá | Nghĩa |
 |---|---|
 | `file` | tên file kết quả, trong `paths.calib_dir` |
-| `target_mode` | `marker` = nhìn chấm đỏ trên thẻ, máy tự tìm thẻ trong ảnh (nên dùng). `screen` = kiểu JEO: nhìn chấm đỏ cố định vẽ trên ảnh. |
+| `target_mode` | `screen` (mặc định) hiện lần lượt 5 chấm trên ảnh cảnh. `marker` dùng thẻ ArUco để xác định vị trí từng điểm. |
 | `model` | `jeo` = ma trận 2×2, điểm CENTER khớp tuyệt đối (đúng như JEO). `affine` = ma trận 2×2 + dịch chuyển, fit cả 5 điểm mà không ép CENTER khớp tuyệt đối. |
 | `screen_target_margin` | khoảng cách từ mép ảnh tới các điểm đích của mode `screen`. Ở mode `marker`, đây là chỗ vẽ vòng tròn vàng chỉ hướng. |
 | `look_around_s` | bước 1: thời gian đảo mắt |
@@ -835,6 +858,7 @@ Hằng số của mô hình 3D trong `compute_gaze_vector` của JEO. Một tia 
 | `sample_delay_s` | sau khi bấm SPACE, bỏ qua chừng này giây vì mắt còn đang di chuyển tới đích |
 | `sample_window_s` | rồi gom mẫu trong chừng này giây |
 | `min_samples_per_point` | ít hơn chừng này mẫu đồng tử hợp lệ thì phải lấy lại điểm |
+| `warn_fit_rms_deg` | ngưỡng cảnh báo khi khớp 5 điểm, tạm đặt 5°. Đặt `null` để tắt. Để kiểm tra độ chính xác trên các điểm khác, dùng phím V. |
 | `min_marker_detections` | mode `marker`: số frame scene thấy thẻ trong lúc lấy mẫu; ít hơn thì phải lấy lại điểm |
 | `validation_grid` | mode `screen`: lưới điểm kiểm tra (phím V) |
 | `min_up_norm`, `min_singular_value`, `max_singular_ratio`, `max_matrix_condition`, `min_depth` | ngưỡng phát hiện calibration suy biến (ví dụ 5 điểm gần như thẳng hàng). Hằng số gốc của JEO. |
@@ -999,7 +1023,7 @@ python -m src.run_live --config config_replay.yaml
 - **Ngưỡng event** (`T_MIN`, `T1`, `T2`, `BLINK_MAX`) là giá trị khởi điểm, chưa kiểm chứng trên dữ liệu thật. Dùng `annotate` và `evaluate` để chỉnh.
 - **Detector đồng tử** dùng nguyên hằng số của JEO, chưa tinh chỉnh cho ảnh mắt của kính này.
 - **Thị sai theo chiều cao** (chỉ chế độ `tray`)**:** homography chỉ đúng trên mặt phẳng khay. Khi nhìn vào thức ăn cao hơn mặt khay, điểm trên khay bị đẩy ra xa người ngồi, dọc theo tia nhìn của camera. `aoi.dish_margin_mm` nới đĩa để bù một phần.
-- **Khoảng cách calibration:** chỉ có một camera mắt, nên chương trình không biết mắt đang nhìn ở khoảng cách nào. Calibration đúng nhất ở khoảng cách đã calibrate; vì vậy đặt thẻ calibration trên khay.
+- **Khoảng cách hiệu chuẩn** ảnh hưởng tới độ chính xác vì hệ thống chỉ có một camera mắt. Đặt đầu ngón tay hoặc thẻ ở khoảng cách tương đương vị trí đĩa.
 - **Camera cảnh chỉ có 18.6 frame thật/s** trong phòng tối (Pha 1). Thêm ánh sáng có thể tăng số này. `aoi.max_scene_dt_s` đang đặt theo mức 18.6.
 - **Độ trễ giữa hai camera** (`timing.scene_latency_offset_s`) chưa đo, đang để 0.
 - **Frame mắt tới theo cặp** (Pha 1): timestamp có thể lệch tới ~8 ms so với lúc chụp.

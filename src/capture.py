@@ -108,6 +108,13 @@ def open_camera(cam: dict, role: str):
     wrong: only fps measured from timestamps counts.
     """
     index = require(cam, "index", f"cameras.{role}")
+    # Linux may renumber /dev/videoN when two USB cameras reconnect in a different order.
+    if isinstance(index, str) and index.startswith(("/dev/v4l/by-id/", "/dev/v4l/by-path/")):
+        device = Path(index).resolve()
+        number = str(device).removeprefix("/dev/video")
+        if not number.isdigit() or not device.is_char_device():
+            raise ConfigError(f"[{role}] không tìm thấy camera {index}. Kiểm tra ls -l /dev/v4l/by-id/")
+        index = int(number)
     if is_file_source(index):
         return _open_file(cam, role, index)
     backend = cam.get("backend", "any")

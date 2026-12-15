@@ -201,16 +201,17 @@ gaze_model:                      # mô hình 3D trong compute_gaze_vector của 
 
 gaze_calibration:                # calib_gaze.py: calibration 5 điểm pupil → scene của JEO
   file: gaze_calib.yaml          # trong paths.calib_dir
-  target_mode: marker            # marker = nhìn vào tâm thẻ calibration (tag calib_marker_id), máy tự tìm thẻ trong ảnh
-                                 # screen = kiểu JEO: chấm đỏ cố định trên ảnh, đưa đầu ngón tay trùng chấm rồi nhìn
+  target_mode: screen            # screen = 5 chấm đỏ lần lượt trên ảnh cảnh, đưa đầu ngón tay trùng chấm rồi nhìn
+                                 # marker = nhìn vào tâm thẻ calibration (tag calib_marker_id)
   model: jeo                     # jeo = ma trận 2x2, điểm CENTER khớp tuyệt đối (đúng như JEO)
                                  # affine = 2x2 + dịch chuyển, fit cả 5 điểm
   screen_target_margin: 0.15     # mode screen: các chấm cách mép ảnh 15% (như JEO)
-  look_around_s: 10.0            # bước 1: đảo mắt khắp khay trong chừng này giây để ước lượng tâm mắt
+  look_around_s: 10.0            # bước 1: giữ đầu yên, nhìn nhiều hướng để ước lượng tâm mắt
   eyes_closed_s: 3.0             # bước 2: nhắm mắt chừng này giây để đo conf khi KHÔNG có đồng tử
   sample_delay_s: 0.3            # sau khi bấm SPACE, bỏ qua chừng này giây (mắt còn đang tới đích)
   sample_window_s: 0.8           #   rồi gom mẫu trong chừng này giây
   min_samples_per_point: 20      # ít hơn chừng này mẫu hợp lệ thì phải lấy lại điểm đó
+  warn_fit_rms_deg: 5.0          # ngưỡng cảnh báo tạm chọn, vượt ngưỡng thì hỏi trước khi lưu. null = tắt
   min_marker_detections: 3       # mode marker: số frame scene thấy thẻ trong lúc lấy mẫu, ít hơn thì lấy lại
   validation_grid: [3, 3]        # mode screen: lưới điểm kiểm tra (phím V)
   min_up_norm: 0.001             # các ngưỡng phát hiện calibration suy biến, hằng số gốc của JEO

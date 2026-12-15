@@ -22,7 +22,7 @@ import numpy as np
 
 from .aoi import LABEL_INVALID, LABEL_UNKNOWN, TrayPose, aoi_mode
 from .config import ConfigError, calib_path, load_yaml, require
-from .jeo_gaze import GazeCalibration, compute_gaze_vector
+from .jeo_gaze import GazeCalibration, compute_gaze_vector, fit_warning
 
 RAW_COLUMNS = ["t", "pupil_x", "pupil_y", "pupil_conf", "valid", "gaze_img_x", "gaze_img_y",
                "tray_X_mm", "tray_Y_mm", "aoi", "n_tags", "scene_dt",
@@ -33,7 +33,11 @@ def load_gaze_calibration(cfg: dict, path=None) -> dict:
     p = Path(path) if path else calib_path(cfg, "gaze_calibration")
     if not p.exists():
         raise ConfigError(f"chưa có calibration điểm nhìn ({p}). Chạy: python -m src.calib_gaze")
-    return load_yaml(p)
+    data = load_yaml(p)
+    warning = fit_warning(data.get("fit") or {}, cfg["gaze_calibration"])
+    if warning:
+        print(f"CẢNH BÁO: {p} — {warning} Nên chạy lại calib_gaze.")
+    return data
 
 
 class GazeMapper:

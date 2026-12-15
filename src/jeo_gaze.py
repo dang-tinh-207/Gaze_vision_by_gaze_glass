@@ -213,6 +213,15 @@ def compute_gaze_vector(x, y, center_x, center_y, gm: dict, screen_width, screen
 
 # ---- five-point calibration ----------------------------------------------------
 
+def fit_warning(fit: dict, gc: dict) -> str:
+    """A configurable fit warning, independent of the optional validation measurements."""
+    limit = gc.get("warn_fit_rms_deg")
+    rms = fit.get("rms_deg")
+    if limit is None or rms is None or float(rms) <= float(limit):
+        return ""
+    return f"Sai số khớp 5 điểm RMS {float(rms):.2f}° vượt ngưỡng cảnh báo {float(limit):g}°."
+
+
 def project_gaze_to_tangent(direction, basis, min_depth: float) -> np.ndarray:
     direction = np.asarray(direction, dtype=float)
     if direction.shape != (3,) or not np.isfinite(direction).all():
