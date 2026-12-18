@@ -98,7 +98,7 @@ Mỗi camera được đọc trong một thread riêng. Timestamp lấy bằng `
 
 Bật bằng `aoi.mode: hybrid` trong config.yaml (đang bật). YOLOE tìm và tách từng đĩa trên ảnh cảnh, tag ArUco dán trên đĩa cho biết đó là đĩa nào. Đĩa đặt đâu cũng được, dời hoặc đổi chỗ trong lúc chạy cũng được.
 
-**Không cần** `calib_tray`, `setup_dishes`, `aruco.tray_tags`, `aruco.tag_size_mm`, `tray`, `dishes`. Cách cũ vẫn dùng được: đặt `aoi.mode: tray`. Hiện chỉ `run_live` chạy được ở chế độ hybrid; `run_test`, `process`, `setup_dishes`, `calib_tray` vẫn cần `tray` và sẽ báo rõ nếu chạy nhầm.
+**Không cần** `calib_tray`, `setup_dishes`, `aruco.tray_tags`, `aruco.tag_size_mm`, `tray`, `dishes`. Chế độ hybrid hỗ trợ `run_live` và dựng video bằng `overlay`. Các lệnh `run_test`, `process`, `setup_dishes`, `calib_tray` vẫn cần `aoi.mode: tray`.
 
 ### Cài đặt trên máy có RTX 4050
 
@@ -571,16 +571,25 @@ Hỏi: camera cảnh gắn trên kính nên ảnh cảnh không đứng yên. V�
 ```powershell
 python -m src.run_live
 python -m src.run_live --no-display
+python -m src.run_live --gaze-video
 ```
 
 - In vùng đang nhìn mỗi `live.print_interval_s` giây, và in từng event khi nó kết thúc.
 - Phím, trong cửa sổ hoặc ở console: D bật/tắt hiển thị, Q thoát.
 - Để chấm độ chính xác nhìn đĩa, khi mắt đã nhìn ổn định vào đĩa A thì nhấn **A** trong cửa sổ `run_live`. Nhấn **Space** trước khi đổi hướng nhìn để tạm dừng chấm, rồi nhấn **B** hoặc **C** khi nhìn ổn định vào đĩa tương ứng. Chọn theo đĩa thực sự nhìn. Nhấn **Q** để kết thúc và xem kết quả.
 - `session.yaml` ghi FPS ở `benchmark.fps` và tỉ lệ mẫu mắt khớp đĩa đã đánh dấu ở `benchmark.gaze.accuracy`. Chỉ các khoảng được đánh dấu mới có trong `gt.csv`. Mặc định `invalid` và `unknown` trong các khoảng này tính là sai. Không đánh dấu thì độ chính xác là `N/A`.
-- Kết quả nằm trong `outputs/sessions/<ngày_giờ>/`: `raw.csv`, `events.csv`, `session.yaml`. Với `live.record_video: true` có thêm hai video; khi đó dùng được `process`, `overlay`, `annotate` trên thư mục này.
+- Mỗi phiên ghi `raw.csv`, `events.csv` và `session.yaml` vào `outputs/sessions/<ngày_giờ>/`. Nếu bật `live.record_video: true`, chương trình lưu thêm video của cả hai camera.
 - Mỗi mẫu mắt chờ đến khi có frame scene cùng thời điểm (hoặc hết `aoi.max_scene_dt_s`), nên được ghép giống hệt lúc xử lý offline. Đổi lại, vùng in ra trễ hơn mắt tối đa chừng đó, cộng thời gian xử lý.
 - Nếu máy không kịp xử lý 120 frame/s, frame mắt chờ lâu hơn `live.max_lag_s` bị bỏ qua để giữ realtime. Số frame bị bỏ ghi ở `session.yaml` (`pupil_frames_skipped_lag`). Xử lý offline (`run_test`, `process`) không bỏ frame nào.
 - Luật event dùng chung code với xử lý offline. Test xác nhận realtime và offline cho cùng event trên cùng một bản ghi.
+
+### Ghi đường nhìn trên video cảnh
+
+Sau khi lưu hiệu chuẩn, giữ nguyên vị trí kính và chạy `python -m src.run_live --config outputs/ubuntu.yaml --gaze-video` trên máy dùng cấu hình Ubuntu. Bấm **Q** trong cửa sổ để dừng và đợi chương trình in đường dẫn `gaze_render.mp4`. Với `live.record_video: false`, tùy chọn này chỉ ghi thêm camera cảnh (`scene.avi` và `scene_frames.csv`).
+
+Vòng đỏ đánh dấu điểm nhìn hiện tại. Vệt xanh hiển thị đường đi trong `render.trail_s` giây gần nhất trên ảnh 2D, có thể dịch theo chuyển động đầu. Thanh dưới hiển thị thời gian, vùng nhìn và sự kiện. Khi mất mẫu mắt, video hiện `NO GAZE` và ngắt vệt.
+
+Chạy `python -m src.overlay outputs/sessions/<ngày_giờ> --config outputs/ubuntu.yaml` để dựng lại từ cảnh và log của phiên. Chương trình dùng thời gian chụp trong CSV và thông số đồng bộ của phiên. Riêng `calib_gaze` chỉ lưu thông số hiệu chuẩn, nên cần chạy `run_live` để thu đường nhìn.
 
 ## Gán nhãn tay và đánh giá
 

@@ -1,0 +1,13 @@
+numpy==1.26.4
+pandas==2.2.3
+glassesValidator==3.2.0
+glassesTools==1.23.1
+pycolmap==3.12.6
+PyYAML==6.0.3
+scipy==1.15.3
+matplotlib==3.10.3
+I2MC==2.2.8
+opencv-python-headless==4.11.0.86
+av==19.1.0
+polars==2.2.0
+pyarrow==26.0.1

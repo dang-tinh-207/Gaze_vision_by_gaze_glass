@@ -1,0 +1,17 @@
+pipeline: config.yaml  # relative to repository root
+conditions: ""         # participant code, lighting, glasses position etc.
+rounds: 10
+target_seconds: 1.5
+poster:
+  mode: monitor         # monitor or print
+  grid_width_mm: null   # MEASURE outer black edge to outer black edge, excluding page margins
+  grid_height_mm: null  # optional cross-check against uniform scaling
+  distance_mm: 600      # setup note, pose is estimated per frame
+  check_frames: 20
+  warn_min_markers: 8
+eye_video: false
+analysis:
+  train_rounds: 7
+  seed: 42
+  assignment_max_distance_factor: 0.5
+  assignment_global_shift: false
